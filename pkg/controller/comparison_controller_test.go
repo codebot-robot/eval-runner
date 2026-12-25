@@ -21040,3 +21040,191 @@ func TestComparisonReconciler_ZeroOverlapPreservesCandidateOnlyEvals(t *testing.
 		t.Errorf("expected empty fallback, got evals=%d message=%q", len(updatedEmpty.Status.Evals), updatedEmpty.Status.Message)
 	}
 }
+
+func TestComparisonReconciler_ClosedOrMergedPRStopsScheduling(t *testing.T) {
+	scheme := setupScheme(t)
+	const (
+		namespace = "eval-runner"
+		evalID    = "docs/readme_comprehension"
+		modelName = "mockllm/model"
+		repoURL   = "https://github.com/gke-labs/kube-agents.git"
+	)
+
+	makeScores := func(start, count int, alternating bool, offset int) []stats.SampleScore {
+		scores := make([]stats.SampleScore, count)
+		for i := range count {
+			score := 1.0
+			if alternating && (i+offset)%2 == 1 {
+				score = 0.0
+			}
+			scores[i] = stats.SampleScore{ID: fmt.Sprint(start + i), Score: score}
+		}
+		return scores
+	}
+	reconcileAndGet := func(t *testing.T, kubeClient client.Client, reconciler *ComparisonReconciler, request ctrl.Request) v1alpha1.Comparison {
+		t.Helper()
+		if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+			t.Fatalf("Reconcile(%s): %v", request.Name, err)
+		}
+		var updated v1alpha1.Comparison
+		if err := kubeClient.Get(t.Context(), request.NamespacedName, &updated); err != nil {
+			t.Fatalf("Get(%s): %v", request.Name, err)
+		}
+		return updated
+	}
+	updateComparison := func(t *testing.T, kubeClient client.Client, comparison *v1alpha1.Comparison) {
+		t.Helper()
+		if err := kubeClient.Update(t.Context(), comparison); err != nil {
+			t.Fatalf("Update(%s): %v", comparison.Name, err)
+		}
+	}
+	setupFixture := func(t *testing.T, name, pullRequestState string, candidateScores, baselineScores []stats.SampleScore, possibleSamples int, sampling *v1alpha1.ComparisonSamplingSpec, extraSamples int, manifest *v1alpha1.Manifest) (client.Client, *fakes.FakeStorageClient, *ComparisonReconciler, ctrl.Request) {
+		t.Helper()
+		storage := fakes.NewFakeStorageClient()
+		sink, err := gcs.New(t.Context(), "gs://test-bucket", gcs.WithStorageClient(storage))
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidateKey := fmt.Sprintf("runs/cand-commit/%s-cand/%s/log.json", name, evalID)
+		baselineKey := fmt.Sprintf("runs/base-commit/%s-base/%s/log.json", name, evalID)
+		storage.Objects["test-bucket/"+candidateKey] = fakes.FakeObject{Data: makeSyntheticInspectLogWithDataset(evalID, candidateScores, possibleSamples)}
+		storage.Objects["test-bucket/"+baselineKey] = fakes.FakeObject{Data: makeSyntheticInspectLogWithDataset(evalID, baselineScores, possibleSamples)}
+		var discoveryStatus *v1alpha1.RunDiscoveryStatus
+		if manifest != nil {
+			manifestData, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatalf("marshal manifest: %v", err)
+			}
+			storage.Objects["test-bucket/runs/cand-commit/manifest.json"] = fakes.FakeObject{Data: manifestData}
+			discoveryStatus = &v1alpha1.RunDiscoveryStatus{ManifestPath: "gs://test-bucket/runs/cand-commit/manifest.json"}
+		}
+		sampleRange := &v1alpha1.SampleRange{Start: 1, End: len(candidateScores)}
+		newRun := func(runName, commit, key string, discovery *v1alpha1.RunDiscoveryStatus, sampleCount int) *v1alpha1.Run {
+			return &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: runName, Namespace: namespace},
+				Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: commit}, Model: modelName, SampleRange: sampleRange},
+				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Discovery: discovery, Evals: []v1alpha1.EvalStatus{{ID: evalID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/" + key, Samples: sampleCount, PossibleSamples: possibleSamples, SampleRange: sampleRange}}},
+			}
+		}
+		candidateRun := newRun(name+"-cand", "cand-commit", candidateKey, discoveryStatus, len(candidateScores))
+		baselineRun := newRun(name+"-base", "base-commit", baselineKey, nil, len(baselineScores))
+		comparison := &v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{consumer.LabelPRState: pullRequestState}},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline: v1alpha1.ComparisonRunRef{Run: baselineRun.Name}, Candidate: v1alpha1.ComparisonRunRef{Run: candidateRun.Name},
+				Sampling: sampling, ExtraSamples: extraSamples,
+				PullRequest: &v1alpha1.PullRequestSpec{Repository: "gke-labs/kube-agents", Number: 42, HeadSHA: "cand-commit", BaseSHA: "base-commit"},
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(candidateRun, baselineRun, comparison).WithStatusSubresource(candidateRun, baselineRun, comparison).Build()
+		return kubeClient, storage, &ComparisonReconciler{Client: kubeClient, Scheme: scheme, ArtifactSink: sink}, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: name}}
+	}
+
+	t.Run("AdaptiveSamplingAndReopen", func(t *testing.T) {
+		for _, testCase := range []struct{ state, reason string }{
+			{consumer.StateClosed, v1alpha1.ConditionReasonPullRequestClosed},
+			{consumer.StateMerged, v1alpha1.ConditionReasonPullRequestMerged},
+		} {
+			kubeClient, _, reconciler, request := setupFixture(t, "adaptive-"+testCase.state, testCase.state, makeScores(1, 4, true, 0), makeScores(1, 4, true, 1), 32, &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerEval: 32}, 0, nil)
+			comparison := reconcileAndGet(t, kubeClient, reconciler, request)
+			condition := meta.FindStatusCondition(comparison.Status.Conditions, v1alpha1.ConditionTypeSamplingStopped)
+			if comparison.Status.Phase != v1alpha1.ComparisonPhaseCompleted || comparison.Status.Verdict != v1alpha1.ComparisonVerdictInconclusive || len(comparison.Status.Batches) != 1 ||
+				!strings.Contains(comparison.Status.Message, "pull request "+testCase.state) || len(comparison.Status.Evals) != 1 || comparison.Status.Evals[0].Label != v1alpha1.ComparisonEvalLabelInconclusive ||
+				comparison.Status.Evals[0].SuggestedNext != 0 || condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != testCase.reason {
+				t.Fatalf("%s: unexpected status phase=%s verdict=%s batches=%d message=%q evals=%+v condition=%+v", testCase.state, comparison.Status.Phase, comparison.Status.Verdict, len(comparison.Status.Batches), comparison.Status.Message, comparison.Status.Evals, condition)
+			}
+			if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: request.Name + "-b2-cand"}, &v1alpha1.Run{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("%s: expected no b2-cand run, got err=%v", testCase.state, err)
+			}
+			if testCase.state == consumer.StateClosed {
+				comparison.Labels[consumer.LabelPRState] = consumer.StateOpen
+				updateComparison(t, kubeClient, &comparison)
+				reopened := reconcileAndGet(t, kubeClient, reconciler, request)
+				if reopened.Status.Phase != v1alpha1.ComparisonPhaseRunning || len(reopened.Status.Batches) != 2 || reopened.Status.CompletionTime != nil || meta.FindStatusCondition(reopened.Status.Conditions, v1alpha1.ConditionTypeSamplingStopped) != nil {
+					t.Fatalf("reopen: got phase=%s batches=%d completionTime=%v conditions=%+v", reopened.Status.Phase, len(reopened.Status.Batches), reopened.Status.CompletionTime, reopened.Status.Conditions)
+				}
+			}
+		}
+	})
+
+	t.Run("AlreadyCreatedBatchObservedUntilTerminal", func(t *testing.T) {
+		kubeClient, storage, reconciler, request := setupFixture(t, "inflight-b2", consumer.StateOpen, makeScores(1, 4, true, 0), makeScores(1, 4, true, 1), 32, &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerEval: 32}, 0, nil)
+		comparison := reconcileAndGet(t, kubeClient, reconciler, request)
+		comparison.Labels[consumer.LabelPRState] = consumer.StateMerged
+		updateComparison(t, kubeClient, &comparison)
+		if running := reconcileAndGet(t, kubeClient, reconciler, request); running.Status.Phase != v1alpha1.ComparisonPhaseRunning || len(running.Status.Batches) != 2 {
+			t.Fatalf("expected in-flight batch 2 to stay Running, got phase=%s batches=%d", running.Status.Phase, len(running.Status.Batches))
+		}
+		for i, item := range []struct {
+			name, commit string
+			scores       []stats.SampleScore
+		}{{comparison.Status.Batches[1].CandidateRun, "cand-commit", makeScores(5, 4, true, 0)}, {comparison.Status.Batches[1].BaselineRun, "base-commit", makeScores(5, 4, true, 1)}} {
+			key := fmt.Sprintf("runs/%s/%s/log-%d.json", item.commit, item.name, i)
+			storage.Objects["test-bucket/"+key] = fakes.FakeObject{Data: makeSyntheticInspectLogWithDataset(evalID, item.scores, 32)}
+			var run v1alpha1.Run
+			if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: item.name}, &run); err != nil {
+				t.Fatalf("Get(%s): %v", item.name, err)
+			}
+			run.Status = v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: []v1alpha1.EvalStatus{{ID: evalID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/" + key, Samples: 4, PossibleSamples: 32, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}}}}
+			if err := kubeClient.Status().Update(t.Context(), &run); err != nil {
+				t.Fatalf("UpdateStatus(%s): %v", item.name, err)
+			}
+		}
+		if final := reconcileAndGet(t, kubeClient, reconciler, request); final.Status.Phase != v1alpha1.ComparisonPhaseCompleted || len(final.Status.Batches) != 2 || final.Status.Evals[0].Pairs != 8 || !strings.Contains(final.Status.Message, "pull request merged") {
+			t.Fatalf("unexpected final status: phase=%s batches=%d evals=%+v message=%q", final.Status.Phase, len(final.Status.Batches), final.Status.Evals, final.Status.Message)
+		}
+	})
+
+	t.Run("MatchedEvalMinSamples", func(t *testing.T) {
+		server := github.NewFakeGitHubServer()
+		defer server.Close()
+		server.SetPullRequestFiles("gke-labs", "kube-agents", 42, []string{"pkg/foo/a.go"})
+
+		decidedManifest := &v1alpha1.Manifest{
+			Evals:  []v1alpha1.ManifestEval{{ID: evalID, Spec: evalID, Paths: []string{"pkg/foo/**"}}},
+			Config: &v1alpha1.RepositoryConfig{PullRequests: &v1alpha1.PullRequestPolicy{MatchedEvals: &v1alpha1.PullRequestEvalPolicy{MinSamples: ptr.To(16)}}},
+		}
+		kubeClient, _, reconciler, request := setupFixture(t, "minsamples-decided", consumer.StateClosed, makeScores(1, 8, false, 0), makeScores(1, 8, false, 0), 32, &v1alpha1.ComparisonSamplingSpec{BatchSize: 8, MaxSamplesPerEval: 32}, 0, decidedManifest)
+		reconciler.GitHubClient = server.Client("test-token")
+		comparison := reconcileAndGet(t, kubeClient, reconciler, request)
+		if comparison.Status.Phase != v1alpha1.ComparisonPhaseCompleted || comparison.Status.Verdict != v1alpha1.ComparisonVerdictUnchanged || len(comparison.Status.Batches) != 1 || comparison.Status.Evals[0].Label != v1alpha1.ComparisonEvalLabelUnchanged || comparison.Status.Evals[0].SuggestedNext != 0 {
+			t.Fatalf("expected preserved unchanged verdict, got phase=%s verdict=%s batches=%d evals=%+v", comparison.Status.Phase, comparison.Status.Verdict, len(comparison.Status.Batches), comparison.Status.Evals)
+		}
+		comparison.Labels[consumer.LabelPRState] = consumer.StateOpen
+		updateComparison(t, kubeClient, &comparison)
+		if reopened := reconcileAndGet(t, kubeClient, reconciler, request); reopened.Status.Phase != v1alpha1.ComparisonPhaseRunning || len(reopened.Status.Batches) != 2 {
+			t.Fatalf("expected reopen to resume minSamples batch 2, got phase=%s batches=%d", reopened.Status.Phase, len(reopened.Status.Batches))
+		}
+
+		repeatableManifest := &v1alpha1.Manifest{
+			Evals:  []v1alpha1.ManifestEval{{ID: evalID, Spec: evalID, Paths: []string{"pkg/foo/**"}, Command: []string{"bash", "run.sh"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}}},
+			Config: &v1alpha1.RepositoryConfig{PullRequests: &v1alpha1.PullRequestPolicy{MatchedEvals: &v1alpha1.PullRequestEvalPolicy{MinSamples: ptr.To(3)}}},
+		}
+		mergedClient, _, mergedReconciler, mergedRequest := setupFixture(t, "minsamples-merged", consumer.StateMerged, makeScores(1, 1, false, 0), []stats.SampleScore{{ID: "1", Score: 0.0}}, 1, nil, 0, repeatableManifest)
+		mergedReconciler.GitHubClient = server.Client("test-token")
+		if merged := reconcileAndGet(t, mergedClient, mergedReconciler, mergedRequest); merged.Status.Phase != v1alpha1.ComparisonPhaseCompleted || merged.Status.Verdict != v1alpha1.ComparisonVerdictInconclusive || len(merged.Status.Batches) != 1 || !strings.Contains(merged.Status.Message, "pull request merged") {
+			t.Fatalf("unexpected merged minSamples status: phase=%s verdict=%s batches=%d message=%q", merged.Status.Phase, merged.Status.Verdict, len(merged.Status.Batches), merged.Status.Message)
+		}
+	})
+
+	t.Run("ExtraSamplesSuppressedAndResumedOnReopen", func(t *testing.T) {
+		mergedClient, _, mergedReconciler, mergedRequest := setupFixture(t, "extra-merged", consumer.StateMerged, makeScores(1, 8, false, 0), makeScores(1, 8, false, 0), 32, &v1alpha1.ComparisonSamplingSpec{BatchSize: 8, MaxSamplesPerEval: 32}, 8, nil)
+		if merged := reconcileAndGet(t, mergedClient, mergedReconciler, mergedRequest); merged.Status.Phase != v1alpha1.ComparisonPhaseCompleted || len(merged.Status.Batches) != 1 || merged.Status.ExtraSamplesApplied != 0 {
+			t.Fatalf("expected merged extraSamples suppressed, got phase=%s batches=%d applied=%d", merged.Status.Phase, len(merged.Status.Batches), merged.Status.ExtraSamplesApplied)
+		}
+
+		closedClient, _, closedReconciler, closedRequest := setupFixture(t, "extra-closed", consumer.StateClosed, makeScores(1, 8, false, 0), makeScores(1, 8, false, 0), 32, &v1alpha1.ComparisonSamplingSpec{BatchSize: 8, MaxSamplesPerEval: 32}, 0, nil)
+		comparison := reconcileAndGet(t, closedClient, closedReconciler, closedRequest)
+		comparison.Spec.ExtraSamples = 8
+		updateComparison(t, closedClient, &comparison)
+		stillClosed := reconcileAndGet(t, closedClient, closedReconciler, closedRequest)
+		if stillClosed.Status.Phase != v1alpha1.ComparisonPhaseCompleted || len(stillClosed.Status.Batches) != 1 || stillClosed.Status.ExtraSamplesApplied != 0 {
+			t.Fatalf("expected extraSamples ignored while closed, got phase=%s batches=%d applied=%d", stillClosed.Status.Phase, len(stillClosed.Status.Batches), stillClosed.Status.ExtraSamplesApplied)
+		}
+		stillClosed.Labels[consumer.LabelPRState] = consumer.StateOpen
+		updateComparison(t, closedClient, &stillClosed)
+		if reopened := reconcileAndGet(t, closedClient, closedReconciler, closedRequest); reopened.Status.Phase != v1alpha1.ComparisonPhaseRunning || len(reopened.Status.Batches) != 2 || reopened.Status.ExtraSamplesApplied != 8 {
+			t.Fatalf("expected extraSamples scheduled after reopen, got phase=%s batches=%d applied=%d", reopened.Status.Phase, len(reopened.Status.Batches), reopened.Status.ExtraSamplesApplied)
+		}
+	})
+}

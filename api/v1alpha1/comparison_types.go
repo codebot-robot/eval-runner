@@ -84,6 +84,17 @@ const (
 	ConditionReasonNotFound = "NotFound"
 )
 
+// ConditionTypeSamplingStopped reports whether additional batch scheduling was halted early.
+const ConditionTypeSamplingStopped = "SamplingStopped"
+
+const (
+	// ConditionReasonPullRequestClosed indicates batch scheduling stopped because the pull request was closed.
+	ConditionReasonPullRequestClosed = "PullRequestClosed"
+
+	// ConditionReasonPullRequestMerged indicates batch scheduling stopped because the pull request was merged.
+	ConditionReasonPullRequestMerged = "PullRequestMerged"
+)
+
 // ComparisonRunRef specifies a reference to a Run resource.
 type ComparisonRunRef struct {
 	// Run is the name of the Run resource in the same namespace.

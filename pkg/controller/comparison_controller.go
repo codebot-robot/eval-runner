@@ -1314,6 +1314,30 @@ func isTerminalComparisonPhase(phase v1alpha1.ComparisonPhase) bool {
 	return phase == v1alpha1.ComparisonPhaseCompleted
 }
 
+// closedOrMergedPullRequestState reports whether the Comparison belongs to a closed or merged
+// pull request so reconcilers stop scheduling additional batches or backfill runs.
+func closedOrMergedPullRequestState(comparison *v1alpha1.Comparison) (string, bool) {
+	if comparison == nil {
+		return "", false
+	}
+	state := strings.ToLower(strings.TrimSpace(comparison.Labels[consumer.LabelPRState]))
+	if state == consumer.StateClosed || state == consumer.StateMerged {
+		return state, true
+	}
+	return "", false
+}
+
+// wasStoppedByPullRequestClose reports whether the Comparison previously finalized early because
+// its pull request was closed or merged, gating terminal-phase re-entry when a closed PR is reopened.
+func wasStoppedByPullRequestClose(comparison *v1alpha1.Comparison) bool {
+	if comparison == nil {
+		return false
+	}
+	condition := meta.FindStatusCondition(comparison.Status.Conditions, v1alpha1.ConditionTypeSamplingStopped)
+	return condition != nil && condition.Status == metav1.ConditionTrue &&
+		(condition.Reason == v1alpha1.ConditionReasonPullRequestClosed || condition.Reason == v1alpha1.ConditionReasonPullRequestMerged)
+}
+
 // runExceededExecutionDeadline reports whether a Run was cut off by its execution deadline
 // so ComparisonReconciler stops scheduling additional minSamples trials.
 func runExceededExecutionDeadline(run *v1alpha1.Run) bool {
@@ -2565,9 +2589,13 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 	}
 
+	pullRequestState, pullRequestInactive := closedOrMergedPullRequestState(&comp)
+	pendingExtraSamples := !pullRequestInactive && comp.Spec.ExtraSamples > comp.Status.ExtraSamplesApplied
+	resumeReopenedComparison := !pullRequestInactive && wasStoppedByPullRequestClose(&comp)
+
 	// Check TTL expiration for completed comparisons
 	ttl := r.comparisonTTL()
-	if ttl > 0 && comp.Status.Phase == v1alpha1.ComparisonPhaseCompleted && comp.Spec.ExtraSamples <= comp.Status.ExtraSamplesApplied && len(comp.Status.PendingCommands) == 0 {
+	if ttl > 0 && comp.Status.Phase == v1alpha1.ComparisonPhaseCompleted && !pendingExtraSamples && !resumeReopenedComparison && len(comp.Status.PendingCommands) == 0 {
 		if age, ok := r.comparisonAge(&comp); ok && age >= ttl {
 			logger.Info("deleting completed comparison past TTL", "comparison", comp.Name, "age", age, "ttl", ttl)
 			if err := r.Delete(ctx, &comp); err != nil && !apierrors.IsNotFound(err) {
@@ -2578,9 +2606,10 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	}
 
 	if isTerminalComparisonPhase(comp.Status.Phase) {
-		// If extra samples were requested (e.g. via /eval more), the comparison has work
-		// to evaluate and is no longer terminal; proceed to batch execution.
-		if comp.Spec.ExtraSamples <= comp.Status.ExtraSamplesApplied {
+		// If extra samples were requested (e.g. via /eval more), or a closed PR comparison
+		// was reopened after stopping early, the comparison has work to evaluate and is no
+		// longer terminal; proceed to batch execution.
+		if !pendingExtraSamples && !resumeReopenedComparison {
 			var fetchedBaselineRun, fetchedCandidateRun *v1alpha1.Run
 			// Check if GitHub reporting is still pending for this terminal comparison.
 			// Only skip if reporting is disabled or a permanent failure message was recorded.
@@ -3202,7 +3231,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				}
 				logger.Error(nil, mismatchMsg, "task", taskID)
 
-				if isTerminalComparisonPhase(comp.Status.Phase) {
+				if isTerminalComparisonPhase(comp.Status.Phase) && pendingExtraSamples {
 					return r.recordUnserviceableExtraSamples(ctx, &comp, &baselineRun, &candidateRun, "artifact prefix mismatch", v1alpha1.ConditionReasonExtraSamplesArtifactMismatch, mismatchMsg)
 				}
 				return r.completeInconclusiveArtifactsUnreadable(ctx, &comp, &baselineRun, &candidateRun, batches, v1alpha1.ConditionReasonPrefixMismatch, mismatchMsg)
@@ -3226,7 +3255,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					}
 					msg := fmt.Sprintf("failed to load candidate log for task %q (%s): %v", taskID, candTask.LogPath, err)
 					logger.Error(err, "failed to load candidate log", "task", taskID, "path", candTask.LogPath)
-					if isTerminalComparisonPhase(comp.Status.Phase) {
+					if isTerminalComparisonPhase(comp.Status.Phase) && pendingExtraSamples {
 						return r.recordUnserviceableExtraSamples(ctx, &comp, &baselineRun, &candidateRun, "artifact not found", v1alpha1.ConditionReasonExtraSamplesArtifactNotFound, msg)
 					}
 					return r.completeInconclusiveArtifactsUnreadable(ctx, &comp, &baselineRun, &candidateRun, batches, v1alpha1.ConditionReasonNotFound, msg)
@@ -3259,7 +3288,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					}
 					msg := fmt.Sprintf("failed to load baseline log for task %q (%s): %v", taskID, baseTask.LogPath, err)
 					logger.Error(err, "failed to load baseline log", "task", taskID, "path", baseTask.LogPath)
-					if isTerminalComparisonPhase(comp.Status.Phase) {
+					if isTerminalComparisonPhase(comp.Status.Phase) && pendingExtraSamples {
 						return r.recordUnserviceableExtraSamples(ctx, &comp, &baselineRun, &candidateRun, "artifact not found", v1alpha1.ConditionReasonExtraSamplesArtifactNotFound, msg)
 					}
 					return r.completeInconclusiveArtifactsUnreadable(ctx, &comp, &baselineRun, &candidateRun, batches, v1alpha1.ConditionReasonNotFound, msg)
@@ -3562,7 +3591,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	}
 
 	matchedMinSamples := 0
-	if !isTerminalComparisonPhase(comp.Status.Phase) && comp.Spec.PullRequest != nil && aff.active &&
+	if (!isTerminalComparisonPhase(comp.Status.Phase) || resumeReopenedComparison) && comp.Spec.PullRequest != nil && aff.active &&
 		aff.matchedCount > 0 && aff.matchedCount <= maxMatchedEvalMinSamplesEvals &&
 		!(budgetVal > 0 && spentVal >= budgetVal) {
 		batchStopped := false
@@ -3657,6 +3686,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	}
 
 	// Schedule next batch if any tasks continue
+	pullRequestStoppedSampling := false
 	if len(continueTasks) > 0 {
 		batchSize := comp.Spec.Sampling.EffectiveBatchSize()
 		if batchSize > maxRemaining {
@@ -3664,7 +3694,12 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 
 		stopReason := fmt.Sprintf("sample cap (%d) reached without resolving", maxSamples)
-		if budgetEnforced && budgetLimit > 0 {
+		if pullRequestInactive {
+			batchSize = 0
+			stopReason = fmt.Sprintf("pull request %s", pullRequestState)
+			pullRequestStoppedSampling = true
+			continueTasks = nil
+		} else if budgetEnforced && budgetLimit > 0 {
 			totalSamplesRun := 0
 			for _, te := range taskEvals {
 				totalSamplesRun += len(te.candScores) + len(te.baseScores)
@@ -3712,11 +3747,15 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				if taskEvals[i].dec.Label == stats.EvalLabelContinue {
 					if prior, ok := priorDecisions[taskEvals[i].taskID]; ok && prior.Stop && prior.Label != stats.EvalLabelInconclusive {
 						taskEvals[i].dec = prior
+						taskEvals[i].suggestedNext = 0
 						continue
 					}
 					taskEvals[i].dec.Label = stats.EvalLabelInconclusive
 					taskEvals[i].dec.Stop = true
 					taskEvals[i].dec.Reason = stopReason
+					if pullRequestStoppedSampling {
+						taskEvals[i].suggestedNext = 0
+					}
 				}
 			}
 			continueTasks = nil
@@ -3880,12 +3919,13 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 						Note:     budgetNote,
 					}
 				}
+				meta.RemoveStatusCondition(&status.Conditions, v1alpha1.ConditionTypeSamplingStopped)
 			})
 		}
 	}
 
 	// Check extraSamples if all tasks have stopped
-	extraRequested := comp.Spec.ExtraSamples > comp.Status.ExtraSamplesApplied
+	extraRequested := !pullRequestInactive && comp.Spec.ExtraSamples > comp.Status.ExtraSamplesApplied
 	noEligibleExtraTasks := false
 	var noEligibleDetailMsg string
 	if extraRequested {
@@ -4114,6 +4154,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					Message:            extraMsg,
 					ObservedGeneration: comp.Generation,
 				})
+				meta.RemoveStatusCondition(&status.Conditions, v1alpha1.ConditionTypeSamplingStopped)
 			})
 		}
 
@@ -4445,6 +4486,19 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 	}
 
+	if pullRequestStoppedSampling {
+		pullRequestStopReason := fmt.Sprintf("pull request %s", pullRequestState)
+		if strings.Contains(message, "more samples recommended") {
+			message = strings.Replace(message, "more samples recommended", pullRequestStopReason, 1)
+		} else if runVerdict.Verdict == stats.VerdictInconclusive {
+			if message == "" || message == "INCONCLUSIVE" {
+				message = fmt.Sprintf("INCONCLUSIVE: %s", pullRequestStopReason)
+			} else if !strings.Contains(message, pullRequestStopReason) {
+				message = fmt.Sprintf("%s; %s", message, pullRequestStopReason)
+			}
+		}
+	}
+
 	var compBudget *v1alpha1.ComparisonBudgetStatus
 	if budgetLimit > 0 {
 		var spentUSD *float64
@@ -4578,6 +4632,21 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		if compBudget != nil {
 			status.Budget = compBudget
 		}
+		if pullRequestStoppedSampling {
+			reason := v1alpha1.ConditionReasonPullRequestClosed
+			if pullRequestState == consumer.StateMerged {
+				reason = v1alpha1.ConditionReasonPullRequestMerged
+			}
+			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+				Type:               v1alpha1.ConditionTypeSamplingStopped,
+				Status:             metav1.ConditionTrue,
+				Reason:             reason,
+				Message:            fmt.Sprintf("stopped scheduling additional batches: pull request %s", pullRequestState),
+				ObservedGeneration: comp.Generation,
+			})
+		} else {
+			meta.RemoveStatusCondition(&status.Conditions, v1alpha1.ConditionTypeSamplingStopped)
+		}
 	})
 	if err != nil {
 		return ctrl.Result{}, err
@@ -4587,7 +4656,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		comp.Status.ExtraSamplesApplied = comp.Spec.ExtraSamples
 	}
 
-	if ttl := r.comparisonTTL(); ttl > 0 && phase == v1alpha1.ComparisonPhaseCompleted && comp.Spec.ExtraSamples <= comp.Status.ExtraSamplesApplied && len(comp.Status.PendingCommands) == 0 {
+	if ttl := r.comparisonTTL(); ttl > 0 && phase == v1alpha1.ComparisonPhaseCompleted && (pullRequestInactive || comp.Spec.ExtraSamples <= comp.Status.ExtraSamplesApplied) && len(comp.Status.PendingCommands) == 0 {
 		if age, ok := r.comparisonAge(&comp); ok {
 			if age >= ttl {
 				logger.Info("deleting completed comparison past TTL", "comparison", comp.Name, "age", age, "ttl", ttl)
@@ -4662,6 +4731,7 @@ func (r *ComparisonReconciler) recordUnserviceableExtraSamples(
 				Message:            condMsg,
 				ObservedGeneration: comp.Generation,
 			})
+			meta.RemoveStatusCondition(&status.Conditions, v1alpha1.ConditionTypeSamplingStopped)
 		}); statusErr != nil {
 			logger.Error(statusErr, "failed to update terminal comparison status for unserviceable extra samples", "comparison", comp.Name)
 			return ctrl.Result{}, statusErr
@@ -4737,6 +4807,7 @@ func (r *ComparisonReconciler) completeInconclusiveArtifactsUnreadable(
 			Message:            message,
 			ObservedGeneration: comp.Generation,
 		})
+		meta.RemoveStatusCondition(&status.Conditions, v1alpha1.ConditionTypeSamplingStopped)
 	})
 	if err != nil {
 		return ctrl.Result{}, err
