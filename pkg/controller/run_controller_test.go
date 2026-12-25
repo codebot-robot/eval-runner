@@ -16604,3 +16604,91 @@ func TestReconcileDiscovery_RepositoryConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestExpectedFailPropagationAndPreservation(t *testing.T) {
+	now := metav1.NewTime(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+	reconciler := &RunReconciler{
+		Now: func() time.Time { return now.Time },
+	}
+	manifest := &v1alpha1.Manifest{
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "suite/passing", Spec: "eval.py@passing"},
+			{ID: "suite/expected-fail", Spec: "eval.py@expected_fail", ExpectedFail: true},
+			{
+				ID:           "suite/early-fail",
+				Spec:         "eval.py@early_fail",
+				ExpectedFail: true,
+				Resources:    []v1alpha1.ManifestResource{{Type: "unsupported-resource"}},
+			},
+		},
+	}
+
+	t.Run("initializeTasksForRun propagates expectedFail", func(t *testing.T) {
+		run := &v1alpha1.Run{
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "abc1234"},
+			},
+		}
+		statuses := reconciler.initializeTasksForRun(t.Context(), run, manifest)
+		if len(statuses) != 3 {
+			t.Fatalf("len(statuses) = %d, want 3", len(statuses))
+		}
+		if statuses[0].ExpectedFail {
+			t.Errorf("statuses[0] (%s) ExpectedFail = true, want false", statuses[0].ID)
+		}
+		if !statuses[1].ExpectedFail || statuses[1].Phase != v1alpha1.EvalPhasePending {
+			t.Errorf("statuses[1] (%s) = (ExpectedFail=%v, Phase=%s), want (true, Pending)", statuses[1].ID, statuses[1].ExpectedFail, statuses[1].Phase)
+		}
+		if !statuses[2].ExpectedFail || statuses[2].Phase != v1alpha1.EvalPhaseFailed {
+			t.Errorf("statuses[2] (%s) = (ExpectedFail=%v, Phase=%s), want (true, Failed)", statuses[2].ID, statuses[2].ExpectedFail, statuses[2].Phase)
+		}
+	})
+
+	t.Run("preserved across eval execution updates", func(t *testing.T) {
+		progress := v1alpha1.EvalStatus{ID: "suite/expected-fail", Phase: v1alpha1.EvalPhaseRunning, ExpectedFail: true}
+		applyRunningTaskDecision(&progress, runningTaskDecision{action: runningTaskActionUpdateProgress, samplesDone: 2, samplesPlanned: 4}, now)
+		if !progress.ExpectedFail {
+			t.Errorf("ExpectedFail cleared after progress update")
+		}
+
+		restarted := v1alpha1.EvalStatus{ID: "suite/expected-fail", Phase: v1alpha1.EvalPhaseRunning, ExpectedFail: true}
+		applyRunningTaskDecision(&restarted, runningTaskDecision{action: runningTaskActionRestart, restartReason: "sandbox lost"}, now)
+		if !restarted.ExpectedFail {
+			t.Errorf("ExpectedFail cleared after restart")
+		}
+
+		failed := v1alpha1.EvalStatus{ID: "suite/expected-fail", Phase: v1alpha1.EvalPhaseRunning, ExpectedFail: true}
+		applyRunningTaskDecision(&failed, runningTaskDecision{action: runningTaskActionFail, message: "boom"}, now)
+		if !failed.ExpectedFail {
+			t.Errorf("ExpectedFail cleared after failure")
+		}
+
+		rescued := v1alpha1.EvalStatus{ID: "suite/expected-fail", Phase: v1alpha1.EvalPhaseRunning, ExpectedFail: true}
+		applyRunningTaskDecision(&rescued, runningTaskDecision{action: runningTaskActionRescue, rescued: &rescuedTaskInfo{}}, now)
+		if !rescued.ExpectedFail {
+			t.Errorf("ExpectedFail cleared after rescue")
+		}
+
+		completed := v1alpha1.EvalStatus{ID: "suite/expected-fail", Phase: v1alpha1.EvalPhaseRunning, ExpectedFail: true}
+		applyTaskExecutionResult(&completed, v1alpha1.RunSpec{}, taskExecutionResult{
+			taskID:     "suite/expected-fail",
+			phase:      v1alpha1.EvalPhaseCompleted,
+			samples:    4,
+			successes:  0,
+			finishedAt: &now,
+		}, now)
+		if !completed.ExpectedFail || completed.Phase != v1alpha1.EvalPhaseCompleted {
+			t.Errorf("completed = (ExpectedFail=%v, Phase=%s), want (true, Completed)", completed.ExpectedFail, completed.Phase)
+		}
+
+		status := &v1alpha1.RunStatus{
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/expected-fail", Phase: v1alpha1.EvalPhaseRunning, StartedAt: &now, ExpectedFail: true},
+			},
+		}
+		reconciler.markDeadlineCutOff(status, 1, nil)
+		if !status.Evals[0].ExpectedFail {
+			t.Errorf("ExpectedFail cleared after deadline cut-off")
+		}
+	})
+}

@@ -346,6 +346,9 @@ type EvalStatus struct {
 	// assigned to this eval while running.
 	// +optional
 	GCPProjectNumber string `json:"gcpProjectNumber,omitempty"`
+	// ExpectedFail records whether this eval was declared with expectedFail: true in the manifest.
+	// +optional
+	ExpectedFail bool `json:"expectedFail,omitempty"`
 }
 
 // PrebuildStatus records the execution status of a named manifest prebuild for a Run.

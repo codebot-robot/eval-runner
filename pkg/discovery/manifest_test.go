@@ -4047,3 +4047,46 @@ evalSets:
 		})
 	}
 }
+
+func TestParseManifestExpectedFail(t *testing.T) {
+	raw := []byte(`{
+		"evals": [
+			{"id": "top/passing", "spec": "a.py@passing"},
+			{"id": "top/failing", "spec": "a.py@failing", "expectedFail": true}
+		],
+		"evalSets": [
+			{
+				"name": "warm-suite",
+				"image": "eval:v1",
+				"evals": [
+					{"id": "suite/passing", "spec": "b.py@passing"},
+					{"id": "suite/failing", "spec": "b.py@failing", "expectedFail": true}
+				]
+			}
+		]
+	}`)
+
+	manifest, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest error: %v", err)
+	}
+
+	got := make(map[string]bool, len(manifest.Evals))
+	for _, eval := range manifest.Evals {
+		got[eval.ID] = eval.ExpectedFail
+	}
+	want := map[string]bool{
+		"top/passing":   false,
+		"top/failing":   true,
+		"suite/passing": false,
+		"suite/failing": true,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("manifest eval count = %d (%v), want %d", len(got), got, len(want))
+	}
+	for id, wantExpectedFail := range want {
+		if got[id] != wantExpectedFail {
+			t.Errorf("eval %q ExpectedFail = %v, want %v", id, got[id], wantExpectedFail)
+		}
+	}
+}

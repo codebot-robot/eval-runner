@@ -947,8 +947,11 @@ type EvalStatus struct {
 	// assigned to this eval while running.
 	// +optional
 	GcpProjectNumber string `protobuf:"bytes,40,opt,name=gcp_project_number,json=gcpProjectNumber,proto3" json:"gcp_project_number,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// ExpectedFail records whether this eval was declared with expectedFail: true in the manifest.
+	// +optional
+	ExpectedFail  bool `protobuf:"varint,41,opt,name=expected_fail,json=expectedFail,proto3" json:"expected_fail,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EvalStatus) Reset() {
@@ -1259,6 +1262,13 @@ func (x *EvalStatus) GetGcpProjectNumber() string {
 		return x.GcpProjectNumber
 	}
 	return ""
+}
+
+func (x *EvalStatus) GetExpectedFail() bool {
+	if x != nil {
+		return x.ExpectedFail
+	}
+	return false
 }
 
 // PrebuildStatus records the execution status of a named manifest prebuild for a Run.
@@ -2893,7 +2903,7 @@ const file_proto_v1alpha1_run_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1d\n" +
 	"\n" +
-	"size_bytes\x18\x03 \x01(\x03R\tsizeBytes\"\xb9\x0e\n" +
+	"size_bytes\x18\x03 \x01(\x03R\tsizeBytes\"\xde\x0e\n" +
 	"\n" +
 	"EvalStatus\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x124\n" +
@@ -2942,7 +2952,8 @@ const file_proto_v1alpha1_run_proto_rawDesc = "" +
 	"gkeCluster\x120\n" +
 	"\x14gke_cluster_endpoint\x18& \x01(\tR\x12gkeClusterEndpoint\x12?\n" +
 	"\tartifacts\x18' \x03(\v2!.evalrunner.v1alpha1.EvalArtifactR\tartifacts\x12,\n" +
-	"\x12gcp_project_number\x18( \x01(\tR\x10gcpProjectNumberB\r\n" +
+	"\x12gcp_project_number\x18( \x01(\tR\x10gcpProjectNumber\x12#\n" +
+	"\rexpected_fail\x18) \x01(\bR\fexpectedFailB\r\n" +
 	"\v_mean_scoreB\x0f\n" +
 	"\r_success_rateB\x12\n" +
 	"\x10_success_rate_sdB\v\n" +

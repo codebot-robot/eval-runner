@@ -191,6 +191,11 @@ type ManifestEval struct {
 	// Populated automatically during normalization for evals nested under an evalSet.
 	// +optional
 	EvalSet string `json:"evalSet,omitempty"`
+
+	// ExpectedFail marks an eval that is intentionally landed while failing
+	// (for example, a new eval awaiting a fix PR in an eval-driven workflow).
+	// +optional
+	ExpectedFail bool `json:"expectedFail,omitempty"`
 }
 
 // ManifestEvalSet groups evals that share a common sandbox environment and optional
