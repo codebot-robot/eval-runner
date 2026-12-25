@@ -2298,3 +2298,157 @@ func TestSyncer_DraftTransitionEmitsChangeUpdated(t *testing.T) {
 		t.Fatalf("expected 0 events on unchanged sync, got %v", events)
 	}
 }
+
+func TestSyncer_FillIn_TrackedBranchAdvanceRefreshesOpenPRs(t *testing.T) {
+	boltStore, err := store.Open(filepath.Join(t.TempDir(), "branch-advance-refresh.db"))
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer func() { _ = boltStore.Close() }()
+
+	ref := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	mainSHA1, mainSHA2 := "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	mainSHA3, mainSHA4 := "3333333333333333333333333333333333333333", "4444444444444444444444444444444444444444"
+	mainSHA5, topicSHA := "5555555555555555555555555555555555555555", "6666666666666666666666666666666666666666"
+	pr10Head, pr11Head1, pr11Head2 := "aaaa101010101010101010101010101010101010", "bbbb111111111111111111111111111111111111", "cccc111111111111111111111111111111111111"
+	draftTrue, draftFalse := true, false
+
+	currentRefs := []*plumbing.Reference{
+		plumbing.NewReferenceFromStrings("refs/heads/main", mainSHA1),
+		plumbing.NewReferenceFromStrings("refs/pull/10/head", pr10Head),
+		plumbing.NewReferenceFromStrings("refs/pull/11/head", pr11Head1),
+	}
+	gitRemote := gitremote.New(gitremote.WithRefLister(func(ctx context.Context, url string) ([]*plumbing.Reference, error) {
+		return currentRefs, nil
+	}))
+
+	openPR10 := forge.ChangeRequest{
+		ID: "10", Number: 10, State: "open",
+		Head: forge.ChangeRequestHead{Ref: "feat-10", SHA: pr10Head, RepoRef: ref},
+		Base: forge.ChangeRequestBase{Ref: "main", SHA: mainSHA1},
+	}
+	openPR11 := forge.ChangeRequest{
+		ID: "11", Number: 11, State: "open", Draft: &draftTrue,
+		Head: forge.ChangeRequestHead{Ref: "feat-11", SHA: pr11Head1, RepoRef: ref},
+		Base: forge.ChangeRequestBase{Ref: "main", SHA: mainSHA1},
+	}
+
+	fakeForge := &endpointSyncFakeForge{FakeForge: forge.NewFakeForge("github.com")}
+	fakeForge.SetBranches(ref, []forge.Branch{{Name: "main", SHA: mainSHA1}})
+	fakeForge.SetChangeRequests(ref, []forge.ChangeRequest{openPR10, openPR11})
+	for _, sha := range []string{mainSHA1, mainSHA2, mainSHA3, mainSHA4, mainSHA5, topicSHA, pr10Head, pr11Head1, pr11Head2} {
+		fakeForge.SetCommit(ref, &forge.Commit{SHA: sha})
+	}
+
+	failClose := false
+	eventConsumer := &recordingConsumer{
+		onConsume: func(ev consumer.Event) error {
+			if failClose && ev.EventKind() == consumer.EventChangeClosed {
+				return errors.New("simulated consumer failure")
+			}
+			return nil
+		},
+	}
+
+	registry := forge.NewRegistry(fakeForge)
+	registry.Register("github.com", fakeForge)
+	repoSyncer := New(SyncerOptions{
+		Store:                 boltStore,
+		Registry:              registry,
+		GitRemoteForge:        gitRemote,
+		Consumer:              eventConsumer,
+		Repositories:          []RepoConfig{{Ref: ref, Branches: []string{"main"}}},
+		LsRemoteInterval:      60 * time.Second,
+		FullReconcileInterval: time.Hour,
+	})
+
+	ctx := t.Context()
+	syncStep := func(step string, wantCalls []string, wantKinds ...consumer.EventKind) []consumer.Event {
+		t.Helper()
+		if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+			t.Fatalf("%s: SyncRepo failed: %v", step, err)
+		}
+		if calls := fakeForge.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantCalls) {
+			t.Fatalf("%s: calls = %v, want %v", step, calls, wantCalls)
+		}
+		events := eventConsumer.getAndClearEvents()
+		var gotKinds []consumer.EventKind
+		for _, ev := range events {
+			gotKinds = append(gotKinds, ev.EventKind())
+		}
+		if fmt.Sprintf("%v", gotKinds) != fmt.Sprintf("%v", wantKinds) {
+			t.Fatalf("%s: events = %v, want %v", step, gotKinds, wantKinds)
+		}
+		return events
+	}
+
+	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("initial SyncRepo failed: %v", err)
+	}
+	eventConsumer.getAndClearEvents()
+	_ = fakeForge.PopCalls()
+
+	// 1. Quiet tick makes zero API calls; untracked branch advance makes no PR calls.
+	syncStep("quiet tick", nil)
+	currentRefs = append(currentRefs, plumbing.NewReferenceFromStrings("refs/heads/topic", topicSHA))
+	syncStep("untracked branch", []string{"Commit(6666666)"}, consumer.EventBranchAdvanced)
+
+	// 2. Tracked branch advances while PR #10 merges (head ref retained) and draft PR #11 becomes ready.
+	currentRefs[0] = plumbing.NewReferenceFromStrings("refs/heads/main", mainSHA2)
+	openPR11.Draft = &draftFalse
+	fakeForge.SetChangeRequests(ref, []forge.ChangeRequest{openPR11})
+	mergedPR10 := openPR10
+	mergedPR10.State, mergedPR10.Merged = "closed", true
+	fakeForge.SetPullRequest(ref, mergedPR10)
+
+	// Fail closed on transient ChangeRequests error and on consumer error.
+	fakeForge.ChangeReqsErr = errors.New("503 Service Unavailable")
+	if err := repoSyncer.SyncRepo(ctx, ref); err == nil {
+		t.Fatalf("expected error on transient ChangeRequests failure")
+	}
+	fakeForge.ChangeReqsErr = nil
+	failClose = true
+	if err := repoSyncer.SyncRepo(ctx, ref); err == nil {
+		t.Fatalf("expected error on consumer failure")
+	}
+	if fakeForge.clearedSyncs != 2 || len(boltStore.GetOpenChangeRequests(ref)) != 2 {
+		t.Fatalf("expected 2 cleared syncs and 2 open PRs preserved after failures, got cleared=%d open=%d", fakeForge.clearedSyncs, len(boltStore.GetOpenChangeRequests(ref)))
+	}
+
+	// Recovery persists both the draft->ready update and merged PR #10 alongside the staged ETag.
+	failClose = false
+	eventConsumer.getAndClearEvents()
+	_ = fakeForge.PopCalls()
+	events := syncStep("branch advance refresh", []string{"Commit(2222222)", "ChangeRequests", "PullRequest(10)"},
+		consumer.EventBranchAdvanced, consumer.EventChangeUpdated, consumer.EventChangeClosed)
+	if updated := events[1].(consumer.ChangeUpdatedEvent).Change; updated.Number != 11 || updated.Draft == nil || *updated.Draft {
+		t.Fatalf("unexpected ChangeUpdatedEvent: %+v", updated)
+	}
+	if closed := events[2].(consumer.ChangeClosedEvent).Change; closed.Number != 10 || !closed.Merged || closed.State != "closed" {
+		t.Fatalf("unexpected ChangeClosedEvent: %+v", closed)
+	}
+	if storedPR10, err := boltStore.GetChangeRequest(ref, "10"); err != nil || storedPR10 == nil || storedPR10.State != "closed" || !storedPR10.Merged {
+		t.Fatalf("expected stored PR #10 closed+merged, got %+v (err=%v)", storedPR10, err)
+	}
+	if storedPR11, err := boltStore.GetChangeRequest(ref, "11"); err != nil || storedPR11 == nil || storedPR11.Draft == nil || *storedPR11.Draft {
+		t.Fatalf("expected stored PR #11 draft=false, got %+v (err=%v)", storedPR11, err)
+	}
+
+	// 3. Post-merge quiet tick makes zero calls; unchanged open list on branch advance emits no PR event.
+	syncStep("post-merge quiet", nil)
+	currentRefs[0] = plumbing.NewReferenceFromStrings("refs/heads/main", mainSHA3)
+	syncStep("unchanged open PR", []string{"Commit(3333333)", "ChangeRequests"}, consumer.EventBranchAdvanced)
+
+	// 4. PR already handled via SyncPRs is not closed twice; with zero open PRs, branch advance makes zero PR calls.
+	currentRefs[0] = plumbing.NewReferenceFromStrings("refs/heads/main", mainSHA4)
+	currentRefs[2] = plumbing.NewReferenceFromStrings("refs/pull/11/head", pr11Head2)
+	closedPR11 := openPR11
+	closedPR11.State, closedPR11.Head.SHA = "closed", pr11Head2
+	fakeForge.SetChangeRequests(ref, nil)
+	fakeForge.SetPullRequest(ref, closedPR11)
+	syncStep("syncPR + branch advance", []string{"Commit(4444444)", "PullRequest(11)", "Commit(cccc111)"},
+		consumer.EventBranchAdvanced, consumer.EventChangeClosed)
+
+	currentRefs[0] = plumbing.NewReferenceFromStrings("refs/heads/main", mainSHA5)
+	syncStep("no open PRs", []string{"Commit(5555555)"}, consumer.EventBranchAdvanced)
+}
