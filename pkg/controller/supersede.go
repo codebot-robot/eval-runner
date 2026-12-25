@@ -15,9 +15,11 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -30,8 +32,8 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// supersedeState represents how an older tracked-branch baseline Run should
-// react to a Run for a strictly newer commit on the same branch.
+// supersedeState represents how an older Run should react when superseded or
+// when its pull request is closed or merged.
 // Yielding is distinct from draining so an older Run frees warm-sandbox
 // capacity before deadlocking a newer Run on maxParallelKindSandboxes or node
 // limits, while keeping pending evals intact in case the newer Run fails setup.
@@ -51,11 +53,14 @@ const (
 	supersedeDrain
 )
 
-// supersedeDecision pairs the resolved supersession action with the name of
-// the newer Run that triggered it (used for status messages and logs).
+// supersedeDecision pairs the resolved supersession action with optional
+// metadata (superseding Run name, condition reason, and status messages).
 type supersedeDecision struct {
 	state          supersedeState
 	supersedingRun string
+	reason         string
+	runMessage     string
+	evalMessage    string
 	// supersededPrebuilds maps prebuildName -> supersedingRunName for active prebuilds
 	// whose input hash changed on a newer tracked-branch commit.
 	supersededPrebuilds map[string]string
@@ -80,6 +85,15 @@ func isTrackedBranchBaselineRun(run *v1alpha1.Run) bool {
 		!strings.EqualFold(strings.TrimSpace(run.Annotations[discovery.AnnotationModelCacheMode]), "replay")
 }
 
+// isPRCandidateRun identifies active PR candidate Runs (seed, batch, and
+// backfill) eligible for PR supersession or closed/merged draining.
+func isPRCandidateRun(run *v1alpha1.Run) bool {
+	return run != nil && run.DeletionTimestamp.IsZero() &&
+		strings.TrimSpace(run.Labels[consumer.LabelPR]) != "" &&
+		strings.TrimSpace(run.Labels[consumer.LabelBranch]) == "" &&
+		strings.TrimSpace(run.Labels[LabelRole]) != RoleBaseline
+}
+
 // hasComparisonOwnerReference reports whether the Run is owned by a Comparison,
 // which permanently exempts it from branch-baseline draining regardless of the
 // Comparison's phase.
@@ -89,28 +103,30 @@ func hasComparisonOwnerReference(run *v1alpha1.Run) bool {
 	})
 }
 
-// isDrainProtectedByComparison reports whether draining run would disrupt an
-// active Comparison. Both owner references and all active (non-completed)
-// Comparison spec, observed, and batch run references are checked because
-// Comparisons can adopt pre-existing baseline Runs without owning them.
-func isDrainProtectedByComparison(run *v1alpha1.Run, comparisons []v1alpha1.Comparison) bool {
-	if hasComparisonOwnerReference(run) {
-		return true
-	}
+func isProtectedByComparison(run *v1alpha1.Run, comparisons []v1alpha1.Comparison, includeCandidate bool) bool {
 	for i := range comparisons {
 		comparison := &comparisons[i]
 		if !comparison.DeletionTimestamp.IsZero() || comparison.Status.Phase == v1alpha1.ComparisonPhaseCompleted {
 			continue
 		}
-		if comparison.Spec.Baseline.Run == run.Name || comparison.Spec.Candidate.Run == run.Name ||
-			comparison.Status.ObservedBaselineRun == run.Name || comparison.Status.ObservedCandidateRun == run.Name ||
+		if comparison.Spec.Baseline.Run == run.Name || comparison.Status.ObservedBaselineRun == run.Name ||
+			(comparison.Status.FallbackBaseline != nil && comparison.Status.FallbackBaseline.Run == run.Name) ||
+			(includeCandidate && (comparison.Spec.Candidate.Run == run.Name || comparison.Status.ObservedCandidateRun == run.Name)) ||
 			slices.ContainsFunc(comparison.Status.Batches, func(batch v1alpha1.ComparisonBatchStatus) bool {
-				return batch.BaselineRun == run.Name || batch.CandidateRun == run.Name
+				return batch.BaselineRun == run.Name || (includeCandidate && batch.CandidateRun == run.Name)
 			}) {
 			return true
 		}
 	}
 	return false
+}
+
+// isDrainProtectedByComparison reports whether draining run would disrupt an
+// active Comparison. Both owner references and all active (non-completed)
+// Comparison spec, observed, and batch run references are checked because
+// Comparisons can adopt pre-existing baseline Runs without owning them.
+func isDrainProtectedByComparison(run *v1alpha1.Run, comparisons []v1alpha1.Comparison) bool {
+	return hasComparisonOwnerReference(run) || isProtectedByComparison(run, comparisons, true)
 }
 
 // isStrictlyNewerCommit orders candidate against current by commit timestamp.
@@ -331,20 +347,140 @@ func selectSupersedeDecision(
 	return bestDecision
 }
 
+func normalizedRepoKey(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if ref, ok := pullRequestRepoRef(raw); ok {
+		switch {
+		case strings.EqualFold(ref.Host, "github.com") || ref.Host == "":
+			raw = ref.Owner + "/" + ref.Name
+		case ref.Owner == "-":
+			raw = ref.Host + "/" + ref.Name
+		default:
+			raw = ref.String()
+		}
+	}
+	return strings.TrimPrefix(strings.ToLower(consumer.SanitizeLabelValue(raw)), "github.com_")
+}
+
+func matchingComparisonForPRRun(run *v1alpha1.Run, comparisons []v1alpha1.Comparison) *v1alpha1.Comparison {
+	pullRequestNumber := strings.TrimSpace(run.Labels[consumer.LabelPR])
+	repoKey := normalizedRepoKey(cmp.Or(run.Labels[consumer.LabelTargetRepo], run.Labels[consumer.LabelRepo], run.Spec.Repo.URL))
+	if pullRequestNumber == "" || repoKey == "" {
+		return nil
+	}
+	var matched *v1alpha1.Comparison
+	for i := range comparisons {
+		comparison := &comparisons[i]
+		comparisonPullRequest, comparisonRepo := strings.TrimSpace(comparison.Labels[consumer.LabelPR]), ""
+		if comparison.Spec.PullRequest != nil {
+			if comparison.Spec.PullRequest.Number > 0 {
+				comparisonPullRequest = strconv.Itoa(comparison.Spec.PullRequest.Number)
+			}
+			comparisonRepo = comparison.Spec.PullRequest.Repository
+		}
+		comparisonRepo = cmp.Or(comparisonRepo, comparison.Labels[consumer.LabelTargetRepo], comparison.Labels[consumer.LabelRepo])
+		if !comparison.DeletionTimestamp.IsZero() || comparisonPullRequest != pullRequestNumber || normalizedRepoKey(comparisonRepo) != repoKey {
+			continue
+		}
+		if matched == nil || comparison.CreationTimestamp.After(matched.CreationTimestamp.Time) ||
+			(comparison.CreationTimestamp.Equal(&matched.CreationTimestamp) && comparison.Name > matched.Name) {
+			matched = comparison
+		}
+	}
+	return matched
+}
+
+func prHeadSupersededDecision(pullRequestNumber, comparisonName, comparisonHeadSHA, candidateRun, runName string) supersedeDecision {
+	supersedingRun := ""
+	if candidateRun != "" && candidateRun != runName {
+		supersedingRun = candidateRun
+	}
+	target, source := "candidate run "+supersedingRun, ""
+	if comparisonHeadSHA != "" {
+		target = "head " + consumer.ShortSHA(comparisonHeadSHA)
+		source = " (comparison " + comparisonName + ")"
+		if supersedingRun != "" {
+			source = " (run " + supersedingRun + ")"
+		}
+	}
+	return supersedeDecision{
+		state: supersedeDrain, supersedingRun: supersedingRun, reason: v1alpha1.ConditionReasonSupersededByNewerCommit,
+		runMessage:  fmt.Sprintf("Superseded by newer PR #%s %s%s", pullRequestNumber, target, source),
+		evalMessage: fmt.Sprintf("skipped: superseded by PR #%s %s", pullRequestNumber, target),
+	}
+}
+
+// selectPRSupersedeDecision drains an active PR candidate Run when its matching
+// PR Comparison transitioned to closed/merged or moved to a different head commit.
+func selectPRSupersedeDecision(run *v1alpha1.Run, comparisons []v1alpha1.Comparison) supersedeDecision {
+	if !isPRCandidateRun(run) || isProtectedByComparison(run, comparisons, false) {
+		return supersedeDecision{}
+	}
+	comparison := matchingComparisonForPRRun(run, comparisons)
+	if comparison == nil {
+		return supersedeDecision{}
+	}
+	pullRequestNumber := strings.TrimSpace(run.Labels[consumer.LabelPR])
+	if pullRequestState := strings.ToLower(strings.TrimSpace(comparison.Labels[consumer.LabelPRState])); pullRequestState == consumer.StateClosed || pullRequestState == consumer.StateMerged {
+		return supersedeDecision{
+			state: supersedeDrain, reason: v1alpha1.ConditionReasonPullRequestClosed,
+			runMessage:  fmt.Sprintf("PR #%s is %s (comparison %s)", pullRequestNumber, pullRequestState, comparison.Name),
+			evalMessage: fmt.Sprintf("skipped: PR #%s is %s", pullRequestNumber, pullRequestState),
+		}
+	}
+	comparisonHeadSHA := ""
+	if comparison.Spec.PullRequest != nil {
+		comparisonHeadSHA = strings.TrimSpace(comparison.Spec.PullRequest.HeadSHA)
+	}
+	comparisonHeadSHA = cmp.Or(comparisonHeadSHA, strings.TrimSpace(comparison.Labels[consumer.LabelHeadSHA]))
+	runCommit, candidateRun := strings.TrimSpace(pooling.RunCommitSHA(run)), strings.TrimSpace(comparison.Spec.Candidate.Run)
+	if comparisonHeadSHA != "" && runCommit != "" {
+		if strings.EqualFold(comparisonHeadSHA, runCommit) {
+			return supersedeDecision{}
+		}
+		return prHeadSupersededDecision(pullRequestNumber, comparison.Name, comparisonHeadSHA, candidateRun, run.Name)
+	}
+	if candidateRun != "" && candidateRun != run.Name {
+		role := strings.TrimSpace(run.Labels[LabelRole])
+		if comparisonHeadSHA == "" && (role == RoleCandidate || role == RoleCandidateBackfill ||
+			slices.ContainsFunc(comparison.Status.Batches, func(batch v1alpha1.ComparisonBatchStatus) bool { return batch.CandidateRun == run.Name })) {
+			return supersedeDecision{}
+		}
+		return prHeadSupersededDecision(pullRequestNumber, comparison.Name, comparisonHeadSHA, candidateRun, run.Name)
+	}
+	return supersedeDecision{}
+}
+
 // evaluateRunSupersession computes the supersession decision for run from
-// cluster state. Comparisons are listed only after matching newer branch Runs
-// are found to avoid extra list overhead in the common steady state, and
+// cluster state. Comparisons are listed for active PR candidate Runs and for
+// tracked-branch baseline Runs only after matching newer branch Runs are found;
 // meta.IsNoMatchError is tolerated when Comparison CRDs are absent from a
 // minimal client scheme.
 func (r *RunReconciler) evaluateRunSupersession(ctx context.Context, run *v1alpha1.Run) (supersedeDecision, error) {
 	alreadySuperseded := isRunSuperseded(run)
-	checkPrebuilds := hasActivePrebuildsWithInputHash(run)
+	checkPrebuilds := isTrackedBranchBaselineRun(run) && !hasComparisonOwnerReference(run) && hasActivePrebuildsWithInputHash(run)
 	var decision supersedeDecision
 	if alreadySuperseded {
 		decision.state = supersedeDrain
 		if !checkPrebuilds {
 			return decision, nil
 		}
+	}
+	if !alreadySuperseded && isPRCandidateRun(run) {
+		if r.Client == nil {
+			return decision, nil
+		}
+		var comparisonList v1alpha1.ComparisonList
+		if err := r.List(ctx, &comparisonList, client.InNamespace(run.Namespace)); err != nil {
+			if meta.IsNoMatchError(err) {
+				return decision, nil
+			}
+			return supersedeDecision{}, fmt.Errorf("listing comparisons for PR supersession check: %w", err)
+		}
+		return selectPRSupersedeDecision(run, comparisonList.Items), nil
 	}
 	if !isTrackedBranchBaselineRun(run) || hasComparisonOwnerReference(run) {
 		return decision, nil
@@ -399,12 +535,16 @@ func (r *RunReconciler) evaluateRunSupersession(ctx context.Context, run *v1alph
 // Supersession is recorded via ConditionTypeSuperseded rather than a Failed
 // phase so pooling, HeadTopUpRunner, and branch-head reporting do not treat a
 // drained Run (even with zero scored samples) as a failure.
-func applySupersededToRunStatus(status *v1alpha1.RunStatus, generation int64, supersedingRun string, now metav1.Time) {
-	evalMessage, runMessage := "skipped: superseded by newer branch baseline run", "Superseded by newer branch baseline run"
-	if supersedingRun != "" {
-		evalMessage = fmt.Sprintf("skipped: superseded by %s", supersedingRun)
-		runMessage = fmt.Sprintf("Superseded by newer branch baseline run %s", supersedingRun)
+func applySupersededToRunStatus(status *v1alpha1.RunStatus, generation int64, decision supersedeDecision, now metav1.Time) {
+	reason := cmp.Or(decision.reason, v1alpha1.ConditionReasonSupersededByNewerCommit)
+	defaultRunMessage, defaultEvalMessage := "Superseded by newer branch baseline run", "skipped: superseded by newer branch baseline run"
+	if decision.supersedingRun != "" {
+		defaultRunMessage = fmt.Sprintf("Superseded by newer branch baseline run %s", decision.supersedingRun)
+		defaultEvalMessage = fmt.Sprintf("skipped: superseded by %s", decision.supersedingRun)
+	} else if existing := meta.FindStatusCondition(status.Conditions, v1alpha1.ConditionTypeSuperseded); existing != nil && existing.Status == metav1.ConditionTrue && existing.Message != "" {
+		defaultEvalMessage = "skipped: " + existing.Message
 	}
+	runMessage, evalMessage := cmp.Or(decision.runMessage, defaultRunMessage), cmp.Or(decision.evalMessage, defaultEvalMessage)
 	for i := range status.Evals {
 		if status.Evals[i].Phase != v1alpha1.EvalPhasePending {
 			continue
@@ -418,7 +558,7 @@ func applySupersededToRunStatus(status *v1alpha1.RunStatus, generation int64, su
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 			Type:               v1alpha1.ConditionTypeSuperseded,
 			Status:             metav1.ConditionTrue,
-			Reason:             v1alpha1.ConditionReasonSupersededByNewerCommit,
+			Reason:             reason,
 			Message:            runMessage,
 			ObservedGeneration: generation,
 		})

@@ -697,18 +697,18 @@ func TestRankPendingEvals_WithinRun(t *testing.T) {
 	}
 	sandbox1, pod1 := makeReadySandboxAndPod("sandbox-1", "10.0.0.1")
 	sandbox2, pod2 := makeReadySandboxAndPod("sandbox-2", "10.0.0.2")
-	comparisonReads := 0
+	comparisonGets, comparisonLists := 0, 0
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Run{}).WithObjects(run, comparison, sandbox1, pod1, sandbox2, pod2).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, underlying client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if _, ok := obj.(*v1alpha1.Comparison); ok {
-					comparisonReads++
+					comparisonGets++
 				}
 				return underlying.Get(ctx, key, obj, opts...)
 			},
 			List: func(ctx context.Context, underlying client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 				if _, ok := list.(*v1alpha1.ComparisonList); ok {
-					comparisonReads++
+					comparisonLists++
 				}
 				return underlying.List(ctx, list, opts...)
 			},
@@ -738,8 +738,8 @@ func TestRankPendingEvals_WithinRun(t *testing.T) {
 	}
 	wantRunning := []string{"p-equal-z", "p-matched", "s-equal-z", "s-matched"}
 	wantPending := []string{"p-unmatched", "p-equal-a", "s-unmatched", "s-equal-a"}
-	if !slices.Equal(runningIDs, wantRunning) || !slices.Equal(pendingIDs, wantPending) || !slices.Equal(gotOrder, wantOrder) || comparisonReads != 1 {
-		t.Fatalf("running=%v pending=%v order=%v comparisonReads=%d, want running=%v pending=%v unchanged order and 1 lookup", runningIDs, pendingIDs, gotOrder, comparisonReads, wantRunning, wantPending)
+	if !slices.Equal(runningIDs, wantRunning) || !slices.Equal(pendingIDs, wantPending) || !slices.Equal(gotOrder, wantOrder) || comparisonGets != 1 || comparisonLists != 1 {
+		t.Fatalf("running=%v pending=%v order=%v comparisonGets=%d comparisonLists=%d, want running=%v pending=%v unchanged order and 1 Get / 1 List", runningIDs, pendingIDs, gotOrder, comparisonGets, comparisonLists, wantRunning, wantPending)
 	}
 }
 

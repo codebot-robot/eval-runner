@@ -1554,15 +1554,15 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return r.reconcileRunning(ctx, req, &run)
 	}
 
-	// Short-circuit pre-Running baseline Runs once a newer commit's Run is
-	// already ready so they do not waste discovery or prebuild capacity.
+	// Short-circuit pre-Running Runs once superseded or closed so they do not
+	// waste discovery or prebuild capacity.
 	supersede, supersedeErr := r.evaluateRunSupersession(ctx, &run)
 	if supersedeErr != nil {
 		return ctrl.Result{}, supersedeErr
 	}
 	if supersede.state == supersedeDrain {
-		logger.Info("Draining pre-running branch baseline Run superseded by newer commit",
-			"run", run.Name, "supersedingRun", supersede.supersedingRun)
+		logger.Info("Draining pre-running superseded Run",
+			"run", run.Name, "supersedingRun", supersede.supersedingRun, "reason", supersede.runMessage)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		if deleteErr := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); deleteErr != nil {
 			logger.Error(deleteErr, "failed to delete sandboxes for superseded run", "run", run.Name)
@@ -1570,7 +1570,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		statusNow := metav1.NewTime(r.now())
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
 			status.Phase = v1alpha1.RunPhaseCompleted
-			applySupersededToRunStatus(status, generation, supersede.supersedingRun, statusNow)
+			applySupersededToRunStatus(status, generation, supersede, statusNow)
 		})
 		return ctrl.Result{}, err
 	}
@@ -3934,14 +3934,14 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		})
 		if !isRunSuperseded(run) || hasPending {
 			statusNow := metav1.NewTime(r.now())
-			logger.Info("Draining branch baseline Run superseded by newer commit",
-				"run", run.Name, "supersedingRun", supersede.supersedingRun)
+			logger.Info("Draining superseded Run",
+				"run", run.Name, "supersedingRun", supersede.supersedingRun, "reason", supersede.runMessage)
 			if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
-				applySupersededToRunStatus(status, generation, supersede.supersedingRun, statusNow)
+				applySupersededToRunStatus(status, generation, supersede, statusNow)
 			}); updateErr != nil {
 				return ctrl.Result{}, updateErr
 			}
-			applySupersededToRunStatus(&run.Status, run.Generation, supersede.supersedingRun, statusNow)
+			applySupersededToRunStatus(&run.Status, run.Generation, supersede, statusNow)
 		}
 		if !slices.ContainsFunc(run.Status.Evals, func(eval v1alpha1.EvalStatus) bool {
 			return eval.Phase == v1alpha1.EvalPhasePending || eval.Phase == v1alpha1.EvalPhaseRunning

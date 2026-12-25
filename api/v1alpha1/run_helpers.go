@@ -21,12 +21,12 @@ import (
 // ConditionTypeDiscovered is the condition type reporting whether discovery succeeded.
 const ConditionTypeDiscovered = "Discovered"
 
-// ConditionTypeSuperseded is the condition type reporting that a tracked-branch baseline Run
-// was drained because a Run for a strictly newer commit on the same branch became ready.
+// ConditionTypeSuperseded is the condition type reporting that a Run was drained
+// because a newer commit superseded it or its pull request was closed or merged.
 const ConditionTypeSuperseded = "Superseded"
 
 // ConditionReasonSupersededByNewerCommit is the reason for ConditionTypeSuperseded when a
-// Run for a strictly newer commit on the same tracked branch became ready to execute evals.
+// Run was superseded by a newer commit on the same tracked branch or pull request.
 const ConditionReasonSupersededByNewerCommit = "SupersededByNewerCommit"
 
 // FinalizerDiscoverySandbox is the finalizer placed on Runs to ensure discovery and eval sandboxes are deleted.

@@ -16,6 +16,8 @@ package controller
 
 import (
 	"maps"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,7 +125,7 @@ func TestApplySupersededToRunStatus(t *testing.T) {
 			{ID: "eval-pending", Phase: v1alpha1.EvalPhasePending},
 		},
 	}
-	applySupersededToRunStatus(status, 2, "base-new", now)
+	applySupersededToRunStatus(status, 2, supersedeDecision{state: supersedeDrain, supersedingRun: "base-new"}, now)
 	if status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted || status.Evals[0].Samples != 5 {
 		t.Fatalf("completed eval altered: %+v", status.Evals[0])
 	}
@@ -135,6 +137,14 @@ func TestApplySupersededToRunStatus(t *testing.T) {
 	}
 	if !meta.IsStatusConditionTrue(status.Conditions, v1alpha1.ConditionTypeSuperseded) {
 		t.Fatalf("expected Superseded=True condition")
+	}
+
+	prStatus := &v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "eval-pending", Phase: v1alpha1.EvalPhasePending}}}
+	prDecision := supersedeDecision{state: supersedeDrain, reason: v1alpha1.ConditionReasonPullRequestClosed, runMessage: "PR #42 is merged (comparison pr-42)", evalMessage: "skipped: PR #42 is merged"}
+	applySupersededToRunStatus(prStatus, 3, prDecision, now)
+	condition := meta.FindStatusCondition(prStatus.Conditions, v1alpha1.ConditionTypeSuperseded)
+	if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != v1alpha1.ConditionReasonPullRequestClosed || prStatus.Message != prDecision.runMessage || prStatus.Evals[0].Message != prDecision.evalMessage {
+		t.Fatalf("unexpected PR superseded status: condition=%+v message=%q evalMessage=%q", condition, prStatus.Message, prStatus.Evals[0].Message)
 	}
 }
 
@@ -288,4 +298,108 @@ func TestCleanupPrebuildSandbox_Idempotent(t *testing.T) {
 
 	// Retrying cleanup after resources are already gone succeeds cleanly.
 	reconciler.cleanupPrebuildSandbox(t.Context(), "eval-runner", "base-old", target)
+}
+
+func testPRRun(name, repoLabel, pullRequestNumber, commit, role string, owned bool) v1alpha1.Run {
+	labels := map[string]string{consumer.LabelTargetRepo: repoLabel, consumer.LabelRepo: repoLabel, consumer.LabelPR: pullRequestNumber, consumer.LabelHeadSHA: commit, LabelRole: role}
+	var owners []metav1.OwnerReference
+	if owned {
+		owners = []metav1.OwnerReference{{Kind: "Comparison", Name: "pr-" + pullRequestNumber}}
+	}
+	return v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner", Labels: labels, OwnerReferences: owners},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/org/repo.git", Commit: commit}, Model: "google/gemini-2.5-pro"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+}
+
+func testPRComparison(name, repo string, pullRequestNumber int, headSHA, candidateRun, pullRequestState string) v1alpha1.Comparison {
+	labels := map[string]string{consumer.LabelRepo: consumer.SanitizeLabelValue(repo), consumer.LabelPR: strconv.Itoa(pullRequestNumber), consumer.LabelHeadSHA: headSHA, consumer.LabelPRState: pullRequestState}
+	return v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner", Labels: labels},
+		Spec:       v1alpha1.ComparisonSpec{Candidate: v1alpha1.ComparisonRunRef{Run: candidateRun}, PullRequest: &v1alpha1.PullRequestSpec{Repository: repo, Number: pullRequestNumber, HeadSHA: headSHA}},
+		Status:     v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseRunning},
+	}
+}
+
+func TestSelectPRSupersedeDecision(t *testing.T) {
+	oldSHA, newSHA := "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	seedOld := testPRRun("pr-42-1111111", "org_repo", "42", oldSHA, "", false)
+	batchOld := testPRRun("pr-42-b2-cand", "org_repo", "42", oldSHA, RoleCandidate, true)
+	backfillOld := testPRRun("pr-42-bf-1111111-1", "org_repo", "42", oldSHA, RoleCandidateBackfill, true)
+	seedNoCommit := testPRRun("pr-42-old", "org_repo", "42", "", "", false)
+	forkOld := testPRRun("pr-42-fork", "org_repo", "42", oldSHA, "", false)
+	forkOld.Labels[consumer.LabelRepo], forkOld.Spec.Repo.URL = "contributor_repo", "https://github.com/contributor/repo.git"
+	githubPrefixRun := testPRRun("pr-42-gh-prefix", "github.com_org_repo", "42", oldSHA, "", false)
+	selfHostedRun := testPRRun("pr-42-self-hosted", "", "42", oldSHA, "", false)
+	selfHostedRun.Spec.Repo.URL = "https://git.internal.example/my-repo.git"
+	baselineRoleRun := testPRRun("pr-42-b2-base", "org_repo", "42", oldSHA, RoleBaseline, true)
+	branchWithPRLabel := testBranchRun("base-main", oldSHA, time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC), v1alpha1.RunPhaseRunning)
+	branchWithPRLabel.Labels[consumer.LabelPR] = "42"
+
+	openOld := testPRComparison("pr-42", "org/repo", 42, oldSHA, "pr-42-1111111", consumer.StateOpen)
+	openNoStateLabel := testPRComparison("pr-42", "org/repo", 42, oldSHA, "pr-42-1111111", "")
+	completedOpenOld := *openOld.DeepCopy()
+	completedOpenOld.Status.Phase = v1alpha1.ComparisonPhaseCompleted
+	openNewHead := testPRComparison("pr-42", "org/repo", 42, newSHA, "pr-42-2222222", consumer.StateOpen)
+	closedComparison := testPRComparison("pr-42", "org/repo", 42, oldSHA, "pr-42-1111111", consumer.StateClosed)
+	mergedComparison := testPRComparison("pr-42", "org/repo", 42, oldSHA, "pr-42-1111111", consumer.StateMerged)
+	selfHostedClosed := testPRComparison("pr-self-42", "git.internal.example/my-repo", 42, oldSHA, "pr-42-self-hosted", consumer.StateClosed)
+	otherRepoClosed := testPRComparison("pr-other-42", "org/other-repo", 42, newSHA, "pr-other-42-2222222", consumer.StateClosed)
+	baselineRefComparison := *openNewHead.DeepCopy()
+	baselineRefComparison.Spec.Baseline.Run = seedOld.Name
+	fallbackBaselineComparison := *closedComparison.DeepCopy()
+	fallbackBaselineComparison.Status.FallbackBaseline = &v1alpha1.ComparisonFallbackBaselineStatus{Run: seedOld.Name}
+
+	tests := []struct {
+		name, wantReason, wantMessageSubstring string
+		run                                    v1alpha1.Run
+		comparisons                            []v1alpha1.Comparison
+		wantState                              supersedeState
+	}{
+		{"stale PR head drains seed run", v1alpha1.ConditionReasonSupersededByNewerCommit, "PR #42 head 2222222", seedOld, []v1alpha1.Comparison{openNewHead}, supersedeDrain},
+		{"stale PR head drains candidate batch run", v1alpha1.ConditionReasonSupersededByNewerCommit, "PR #42 head 2222222", batchOld, []v1alpha1.Comparison{openNewHead}, supersedeDrain},
+		{"stale PR head drains candidate backfill run", v1alpha1.ConditionReasonSupersededByNewerCommit, "PR #42 head 2222222", backfillOld, []v1alpha1.Comparison{openNewHead}, supersedeDrain},
+		{"moved candidate run drains seed without commit", v1alpha1.ConditionReasonSupersededByNewerCommit, "PR #42", seedNoCommit, []v1alpha1.Comparison{openNewHead}, supersedeDrain},
+		{"fork PR matches target repo", v1alpha1.ConditionReasonSupersededByNewerCommit, "PR #42 head 2222222", forkOld, []v1alpha1.Comparison{openNewHead}, supersedeDrain},
+		{"github.com label prefix matches owner/repo", v1alpha1.ConditionReasonSupersededByNewerCommit, "PR #42 head 2222222", githubPrefixRun, []v1alpha1.Comparison{openNewHead}, supersedeDrain},
+		{"single-segment self-hosted URL matches comparison", v1alpha1.ConditionReasonPullRequestClosed, "PR #42 is closed", selfHostedRun, []v1alpha1.Comparison{selfHostedClosed}, supersedeDrain},
+		{"closed PR drains candidate batch run", v1alpha1.ConditionReasonPullRequestClosed, "PR #42 is closed", batchOld, []v1alpha1.Comparison{closedComparison}, supersedeDrain},
+		{"merged PR drains candidate backfill run", v1alpha1.ConditionReasonPullRequestClosed, "PR #42 is merged", backfillOld, []v1alpha1.Comparison{mergedComparison}, supersedeDrain},
+		{"open PR with matching head preserves seed run", "", "", seedOld, []v1alpha1.Comparison{openOld}, supersedeNone},
+		{"comparison without pr-state preserves matching head", "", "", seedOld, []v1alpha1.Comparison{openNoStateLabel}, supersedeNone},
+		{"open completed comparison preserves matching backfill", "", "", backfillOld, []v1alpha1.Comparison{completedOpenOld}, supersedeNone},
+		{"missing comparison preserves PR run", "", "", seedOld, nil, supersedeNone},
+		{"baseline role run is never drained", "", "", baselineRoleRun, []v1alpha1.Comparison{closedComparison}, supersedeNone},
+		{"tracked-branch baseline run is never drained", "", "", branchWithPRLabel, []v1alpha1.Comparison{closedComparison}, supersedeNone},
+		{"active comparison baseline ref is protected", "", "", seedOld, []v1alpha1.Comparison{baselineRefComparison}, supersedeNone},
+		{"active comparison fallback baseline is protected", "", "", seedOld, []v1alpha1.Comparison{fallbackBaselineComparison}, supersedeNone},
+		{"same PR number in another repo never cross-drains", "", "", seedOld, []v1alpha1.Comparison{otherRepoClosed}, supersedeNone},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			got := selectPRSupersedeDecision(&testCase.run, testCase.comparisons)
+			if got.state != testCase.wantState || (testCase.wantReason != "" && got.reason != testCase.wantReason) {
+				t.Fatalf("decision = %+v, want state=%v reason=%q", got, testCase.wantState, testCase.wantReason)
+			}
+			if testCase.wantMessageSubstring != "" && (!strings.Contains(got.runMessage, testCase.wantMessageSubstring) ||
+				strings.Contains(got.runMessage, "newer branch baseline run") || strings.Contains(got.evalMessage, "newer branch baseline run")) {
+				t.Fatalf("unexpected PR messages: run=%q eval=%q (want %q)", got.runMessage, got.evalMessage, testCase.wantMessageSubstring)
+			}
+		})
+	}
+
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme: %v", err)
+	}
+	otherRepoRun := testPRRun("pr-42-other", "org_other", "42", oldSHA, "", false)
+	reconciler := &RunReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&seedOld, &otherRepoRun, &openNewHead).Build()}
+	if decision, err := reconciler.evaluateRunSupersession(t.Context(), &seedOld); err != nil || decision.state != supersedeDrain {
+		t.Fatalf("evaluateRunSupersession(seedOld) = (%+v, %v), want supersedeDrain", decision, err)
+	}
+	if decision, err := reconciler.evaluateRunSupersession(t.Context(), &otherRepoRun); err != nil || decision.state != supersedeNone {
+		t.Fatalf("evaluateRunSupersession(otherRepoRun) = (%+v, %v), want supersedeNone", decision, err)
+	}
 }
