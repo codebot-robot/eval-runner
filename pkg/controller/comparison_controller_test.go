@@ -826,31 +826,54 @@ func TestComparisonReconciler_MissingRuns(t *testing.T) {
 func TestComparisonReconciler_FindComparisonsForRun(t *testing.T) {
 	scheme := setupScheme(t)
 
-	comp1 := &v1alpha1.Comparison{
-		ObjectMeta: metav1.ObjectMeta{Name: "comp-1", Namespace: "eval-runner"},
-		Spec: v1alpha1.ComparisonSpec{
-			Baseline:  v1alpha1.ComparisonRunRef{Run: "run-a"},
-			Candidate: v1alpha1.ComparisonRunRef{Run: "run-b"},
+	comparisons := []client.Object{
+		&v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{Name: "comp-spec-baseline", Namespace: "eval-runner"},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline:  v1alpha1.ComparisonRunRef{Run: "run-a"},
+				Candidate: v1alpha1.ComparisonRunRef{Run: "run-b"},
+			},
+			Status: v1alpha1.ComparisonStatus{
+				FallbackBaseline: &v1alpha1.ComparisonFallbackBaselineStatus{Run: "run-fallback"},
+			},
+		},
+		&v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{Name: "comp-spec-candidate", Namespace: "eval-runner"},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline:  v1alpha1.ComparisonRunRef{Run: "run-c"},
+				Candidate: v1alpha1.ComparisonRunRef{Run: "run-a"},
+			},
+			Status: v1alpha1.ComparisonStatus{
+				Batches: []v1alpha1.ComparisonBatchStatus{
+					{Index: 1, CandidateRun: "run-a", BaselineRun: "run-batch-base"},
+					{Index: 2, CandidateRun: "run-batch-cand", BaselineRun: ""},
+				},
+			},
+		},
+		&v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{Name: "comp-other-namespace", Namespace: "other-ns"},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline:  v1alpha1.ComparisonRunRef{Run: "run-a"},
+				Candidate: v1alpha1.ComparisonRunRef{Run: "run-b"},
+			},
+		},
+		&v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{Name: "comp-unrelated", Namespace: "eval-runner"},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline:  v1alpha1.ComparisonRunRef{Run: "run-x"},
+				Candidate: v1alpha1.ComparisonRunRef{Run: "run-y"},
+			},
 		},
 	}
-	comp2 := &v1alpha1.Comparison{
-		ObjectMeta: metav1.ObjectMeta{Name: "comp-2", Namespace: "eval-runner"},
-		Spec: v1alpha1.ComparisonSpec{
-			Baseline:  v1alpha1.ComparisonRunRef{Run: "run-c"},
-			Candidate: v1alpha1.ComparisonRunRef{Run: "run-a"},
-		},
-	}
-	compUnrelated := &v1alpha1.Comparison{
-		ObjectMeta: metav1.ObjectMeta{Name: "comp-unrelated", Namespace: "eval-runner"},
-		Spec: v1alpha1.ComparisonSpec{
-			Baseline:  v1alpha1.ComparisonRunRef{Run: "run-x"},
-			Candidate: v1alpha1.ComparisonRunRef{Run: "run-y"},
-		},
+
+	if got := comparisonReferencedRunNames(comparisons[1]); !slices.Equal(got, []string{"run-c", "run-a", "run-batch-base", "run-batch-cand"}) {
+		t.Fatalf("comparisonReferencedRunNames deduplication mismatch: got %v", got)
 	}
 
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(comp1, comp2, compUnrelated).
+		WithIndex(&v1alpha1.Comparison{}, comparisonRunNameIndexField, comparisonReferencedRunNames).
+		WithObjects(comparisons...).
 		Build()
 
 	reconciler := &ComparisonReconciler{
@@ -858,17 +881,63 @@ func TestComparisonReconciler_FindComparisonsForRun(t *testing.T) {
 		Scheme: scheme,
 	}
 
-	reqs := reconciler.findComparisonsForRun(t.Context(), &v1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{Name: "run-a", Namespace: "eval-runner"},
-	})
-
-	if len(reqs) != 2 {
-		t.Fatalf("Expected 2 requests for run-a, got %d", len(reqs))
+	tests := []struct {
+		name string
+		run  *v1alpha1.Run
+		want []string
+	}{
+		{
+			name: "spec baseline, spec candidate, owner ref, and deduplication",
+			run: &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "run-a",
+					Namespace: "eval-runner",
+					OwnerReferences: []metav1.OwnerReference{
+						{Kind: "Comparison", Name: "comp-spec-candidate"},
+						{Kind: "Comparison", Name: "comp-owner-only"},
+						{Kind: "Run", Name: "ignored-owner"},
+					},
+				},
+			},
+			want: []string{"comp-owner-only", "comp-spec-baseline", "comp-spec-candidate"},
+		},
+		{
+			name: "effective fallback baseline run",
+			run:  &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-fallback", Namespace: "eval-runner"}},
+			want: []string{"comp-spec-baseline"},
+		},
+		{
+			name: "batch baseline run",
+			run:  &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-batch-base", Namespace: "eval-runner"}},
+			want: []string{"comp-spec-candidate"},
+		},
+		{
+			name: "batch candidate run",
+			run:  &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-batch-cand", Namespace: "eval-runner"}},
+			want: []string{"comp-spec-candidate"},
+		},
+		{
+			name: "unrelated run",
+			run:  &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-none", Namespace: "eval-runner"}},
+			want: nil,
+		},
 	}
 
-	names := map[string]bool{reqs[0].Name: true, reqs[1].Name: true}
-	if !names["comp-1"] || !names["comp-2"] {
-		t.Errorf("Expected comp-1 and comp-2, got %v", names)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := reconciler.findComparisonsForRun(t.Context(), tt.run)
+			got := make([]string, 0, len(requests))
+			for _, request := range requests {
+				if request.Namespace != tt.run.Namespace {
+					t.Errorf("request namespace: got %q, want %q", request.Namespace, tt.run.Namespace)
+				}
+				got = append(got, request.Name)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("requests: got %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

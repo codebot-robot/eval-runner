@@ -1396,8 +1396,46 @@ func (r *ComparisonReconciler) runClient() client.Client {
 	return r.Client
 }
 
+const comparisonRunNameIndexField = "comparison.referencedRunName"
+
+func comparisonReferencedRunNames(obj client.Object) []string {
+	comparison, ok := obj.(*v1alpha1.Comparison)
+	if !ok || comparison == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, 3+len(comparison.Status.Batches)*2)
+	names := make([]string, 0, 3+len(comparison.Status.Batches)*2)
+	add := func(name string) {
+		if name == "" {
+			return
+		}
+		if _, exists := seen[name]; exists {
+			return
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	add(comparison.Spec.Baseline.Run)
+	add(comparison.EffectiveBaselineRun())
+	add(comparison.Spec.Candidate.Run)
+	for _, batch := range comparison.Status.Batches {
+		add(batch.CandidateRun)
+		add(batch.BaselineRun)
+	}
+	return names
+}
+
 // SetupWithManager sets up the controller with the Manager and watches Runs.
 func (r *ComparisonReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(
+		context.Background(),
+		&v1alpha1.Comparison{},
+		comparisonRunNameIndexField,
+		comparisonReferencedRunNames,
+	); err != nil {
+		return fmt.Errorf("indexing comparisons by referenced run name: %w", err)
+	}
+
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Comparison{})
 	if r.RunCache != nil {
@@ -1419,45 +1457,45 @@ func (r *ComparisonReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 func (r *ComparisonReconciler) findComparisonsForRun(ctx context.Context, obj client.Object) []reconcile.Request {
 	run, ok := obj.(*v1alpha1.Run)
-	if !ok {
-		return nil
-	}
-
-	var compList v1alpha1.ComparisonList
-	if err := r.List(ctx, &compList, client.InNamespace(run.Namespace)); err != nil {
+	if !ok || run == nil {
 		return nil
 	}
 
 	var requests []reconcile.Request
-	for _, comp := range compList.Items {
-		matched := false
-		if comp.Spec.Baseline.Run == run.Name || comp.EffectiveBaselineRun() == run.Name || comp.Spec.Candidate.Run == run.Name {
-			matched = true
+	seen := make(map[types.NamespacedName]struct{})
+	addRequest := func(namespace, name string) {
+		if name == "" {
+			return
 		}
-		if !matched {
-			for _, b := range comp.Status.Batches {
-				if b.CandidateRun == run.Name || b.BaselineRun == run.Name {
-					matched = true
-					break
-				}
-			}
+		key := types.NamespacedName{Namespace: namespace, Name: name}
+		if _, exists := seen[key]; exists {
+			return
 		}
-		if !matched {
-			for _, ref := range run.OwnerReferences {
-				if ref.Kind == "Comparison" && ref.Name == comp.Name {
-					matched = true
-					break
-				}
-			}
+		seen[key] = struct{}{}
+		requests = append(requests, reconcile.Request{NamespacedName: key})
+	}
+
+	for _, ownerReference := range run.OwnerReferences {
+		if ownerReference.Kind == "Comparison" {
+			addRequest(run.Namespace, ownerReference.Name)
 		}
-		if matched {
-			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: comp.Namespace,
-					Name:      comp.Name,
-				},
-			})
-		}
+	}
+
+	if run.Name == "" {
+		return requests
+	}
+
+	var comparisonList v1alpha1.ComparisonList
+	if err := r.List(ctx, &comparisonList,
+		client.InNamespace(run.Namespace),
+		client.MatchingFields{comparisonRunNameIndexField: run.Name},
+	); err != nil {
+		log.FromContext(ctx).Error(err, "failed to list comparisons referencing run", "run", run.Name, "namespace", run.Namespace)
+		return requests
+	}
+
+	for i := range comparisonList.Items {
+		addRequest(comparisonList.Items[i].Namespace, comparisonList.Items[i].Name)
 	}
 	return requests
 }
