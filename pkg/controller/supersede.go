@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
@@ -85,6 +86,10 @@ func isTrackedBranchBaselineRun(run *v1alpha1.Run) bool {
 		!strings.EqualFold(strings.TrimSpace(run.Annotations[discovery.AnnotationModelCacheMode]), "replay")
 }
 
+// orphanedPRBaselineGracePeriod prevents draining a freshly created consumer PR
+// baseline Run during the window between Run creation and Comparison creation.
+const orphanedPRBaselineGracePeriod = 2 * time.Minute
+
 // isPRCandidateRun identifies active PR candidate Runs (seed, batch, and
 // backfill) eligible for PR supersession or closed/merged draining.
 func isPRCandidateRun(run *v1alpha1.Run) bool {
@@ -92,6 +97,22 @@ func isPRCandidateRun(run *v1alpha1.Run) bool {
 		strings.TrimSpace(run.Labels[consumer.LabelPR]) != "" &&
 		strings.TrimSpace(run.Labels[consumer.LabelBranch]) == "" &&
 		strings.TrimSpace(run.Labels[LabelRole]) != RoleBaseline
+}
+
+// isUnbranchedPRBaselineRun identifies consumer-created baseline Runs for a
+// pull request's base commit (carrying target-repo and head-sha labels without
+// branch or pr labels and without a Comparison owner reference). Manual ad-hoc
+// Runs lack those consumer labels, and discovery-only or replay-arm Runs are
+// excluded.
+func isUnbranchedPRBaselineRun(run *v1alpha1.Run) bool {
+	return run != nil && run.DeletionTimestamp.IsZero() &&
+		run.Spec.Model != "" &&
+		strings.TrimSpace(run.Labels[consumer.LabelBranch]) == "" &&
+		strings.TrimSpace(run.Labels[consumer.LabelPR]) == "" &&
+		strings.TrimSpace(run.Labels[consumer.LabelTargetRepo]) != "" &&
+		strings.TrimSpace(run.Labels[consumer.LabelHeadSHA]) != "" &&
+		!hasComparisonOwnerReference(run) &&
+		!strings.EqualFold(strings.TrimSpace(run.Annotations[discovery.AnnotationModelCacheMode]), "replay")
 }
 
 // hasComparisonOwnerReference reports whether the Run is owned by a Comparison,
@@ -103,18 +124,58 @@ func hasComparisonOwnerReference(run *v1alpha1.Run) bool {
 	})
 }
 
+func comparisonReferencesRun(comparison *v1alpha1.Comparison, runName string, includeCandidate bool) bool {
+	if comparison == nil || runName == "" {
+		return false
+	}
+	return comparison.Spec.Baseline.Run == runName || comparison.Status.ObservedBaselineRun == runName ||
+		(comparison.Status.FallbackBaseline != nil && comparison.Status.FallbackBaseline.Run == runName) ||
+		(includeCandidate && (comparison.Spec.Candidate.Run == runName || comparison.Status.ObservedCandidateRun == runName)) ||
+		slices.ContainsFunc(comparison.Status.Batches, func(batch v1alpha1.ComparisonBatchStatus) bool {
+			return batch.BaselineRun == runName || (includeCandidate && batch.CandidateRun == runName)
+		})
+}
+
+// comparisonHasPendingReentry reports whether a Completed Comparison has spec
+// or PR-state changes that will cause ComparisonReconciler to re-enter Running
+// (baseline/candidate Run change on rebase or push, pending ExtraSamples, or
+// reopening a PR that previously stopped early on close/merge).
+func comparisonHasPendingReentry(comparison *v1alpha1.Comparison) bool {
+	if comparison == nil {
+		return false
+	}
+	observedBaseline := comparison.Status.ObservedBaselineRun
+	observedCandidate := comparison.Status.ObservedCandidateRun
+	if len(comparison.Status.Batches) > 0 {
+		if observedBaseline == "" {
+			observedBaseline = comparison.Status.Batches[0].BaselineRun
+		}
+		if observedCandidate == "" {
+			observedCandidate = comparison.Status.Batches[0].CandidateRun
+		}
+	}
+	if comparison.Spec.Baseline.Run != "" && observedBaseline != "" && comparison.Spec.Baseline.Run != observedBaseline {
+		return true
+	}
+	if comparison.Spec.Candidate.Run != "" && observedCandidate != "" && comparison.Spec.Candidate.Run != observedCandidate {
+		return true
+	}
+	return comparison.Spec.ExtraSamples > comparison.Status.ExtraSamplesApplied || wasStoppedByPullRequestClose(comparison)
+}
+
 func isProtectedByComparison(run *v1alpha1.Run, comparisons []v1alpha1.Comparison, includeCandidate bool) bool {
 	for i := range comparisons {
 		comparison := &comparisons[i]
-		if !comparison.DeletionTimestamp.IsZero() || comparison.Status.Phase == v1alpha1.ComparisonPhaseCompleted {
+		if !comparison.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if comparison.Spec.Baseline.Run == run.Name || comparison.Status.ObservedBaselineRun == run.Name ||
-			(comparison.Status.FallbackBaseline != nil && comparison.Status.FallbackBaseline.Run == run.Name) ||
-			(includeCandidate && (comparison.Spec.Candidate.Run == run.Name || comparison.Status.ObservedCandidateRun == run.Name)) ||
-			slices.ContainsFunc(comparison.Status.Batches, func(batch v1alpha1.ComparisonBatchStatus) bool {
-				return batch.BaselineRun == run.Name || (includeCandidate && batch.CandidateRun == run.Name)
-			}) {
+		if _, closedOrMerged := closedOrMergedPullRequestState(comparison); closedOrMerged {
+			continue
+		}
+		if comparison.Status.Phase == v1alpha1.ComparisonPhaseCompleted && !comparisonHasPendingReentry(comparison) {
+			continue
+		}
+		if comparisonReferencesRun(comparison, run.Name, includeCandidate) {
 			return true
 		}
 	}
@@ -122,9 +183,10 @@ func isProtectedByComparison(run *v1alpha1.Run, comparisons []v1alpha1.Compariso
 }
 
 // isDrainProtectedByComparison reports whether draining run would disrupt an
-// active Comparison. Both owner references and all active (non-completed)
-// Comparison spec, observed, and batch run references are checked because
-// Comparisons can adopt pre-existing baseline Runs without owning them.
+// active open Comparison. Both owner references and all active (non-completed,
+// non-closed/merged) Comparison spec, observed, fallback, and batch run
+// references are checked because Comparisons can adopt pre-existing baseline
+// Runs without owning them.
 func isDrainProtectedByComparison(run *v1alpha1.Run, comparisons []v1alpha1.Comparison) bool {
 	return hasComparisonOwnerReference(run) || isProtectedByComparison(run, comparisons, true)
 }
@@ -424,7 +486,7 @@ func selectPRSupersedeDecision(run *v1alpha1.Run, comparisons []v1alpha1.Compari
 		return supersedeDecision{}
 	}
 	pullRequestNumber := strings.TrimSpace(run.Labels[consumer.LabelPR])
-	if pullRequestState := strings.ToLower(strings.TrimSpace(comparison.Labels[consumer.LabelPRState])); pullRequestState == consumer.StateClosed || pullRequestState == consumer.StateMerged {
+	if pullRequestState, closedOrMerged := closedOrMergedPullRequestState(comparison); closedOrMerged {
 		return supersedeDecision{
 			state: supersedeDrain, reason: v1alpha1.ConditionReasonPullRequestClosed,
 			runMessage:  fmt.Sprintf("PR #%s is %s (comparison %s)", pullRequestNumber, pullRequestState, comparison.Name),
@@ -454,11 +516,65 @@ func selectPRSupersedeDecision(run *v1alpha1.Run, comparisons []v1alpha1.Compari
 	return supersedeDecision{}
 }
 
+// selectOrphanedPRBaselineDecision drains a consumer-created unbranched PR
+// baseline Run once no active open Comparison references it. To avoid racing
+// with consumer Comparison creation, an unreferenced baseline Run waits for
+// orphanedPRBaselineGracePeriod unless a closed, merged, or completed
+// Comparison still references it.
+func selectOrphanedPRBaselineDecision(run *v1alpha1.Run, comparisons []v1alpha1.Comparison, now time.Time) supersedeDecision {
+	if !isUnbranchedPRBaselineRun(run) || isDrainProtectedByComparison(run, comparisons) {
+		return supersedeDecision{}
+	}
+	var closedComparison, completedComparison *v1alpha1.Comparison
+	closedState := ""
+	isNewerComparison := func(candidate, current *v1alpha1.Comparison) bool {
+		return current == nil || candidate.CreationTimestamp.After(current.CreationTimestamp.Time) ||
+			(candidate.CreationTimestamp.Equal(&current.CreationTimestamp) && candidate.Name > current.Name)
+	}
+	for i := range comparisons {
+		comparison := &comparisons[i]
+		if !comparison.DeletionTimestamp.IsZero() || !comparisonReferencesRun(comparison, run.Name, true) {
+			continue
+		}
+		if state, closedOrMerged := closedOrMergedPullRequestState(comparison); closedOrMerged {
+			if isNewerComparison(comparison, closedComparison) {
+				closedComparison, closedState = comparison, state
+			}
+			continue
+		}
+		if comparison.Status.Phase == v1alpha1.ComparisonPhaseCompleted && isNewerComparison(comparison, completedComparison) {
+			completedComparison = comparison
+		}
+	}
+	if closedComparison != nil {
+		return supersedeDecision{
+			state: supersedeDrain, reason: v1alpha1.ConditionReasonOrphanedBaseline,
+			runMessage:  fmt.Sprintf("Orphaned PR baseline: no active open Comparison references this run (comparison %s is %s)", closedComparison.Name, closedState),
+			evalMessage: fmt.Sprintf("skipped: orphaned PR baseline (comparison %s is %s)", closedComparison.Name, closedState),
+		}
+	}
+	if completedComparison != nil {
+		return supersedeDecision{
+			state: supersedeDrain, reason: v1alpha1.ConditionReasonOrphanedBaseline,
+			runMessage:  fmt.Sprintf("Orphaned PR baseline: no active open Comparison references this run (comparison %s is completed)", completedComparison.Name),
+			evalMessage: fmt.Sprintf("skipped: orphaned PR baseline (comparison %s is completed)", completedComparison.Name),
+		}
+	}
+	if run.CreationTimestamp.IsZero() || now.Sub(run.CreationTimestamp.Time) < orphanedPRBaselineGracePeriod {
+		return supersedeDecision{}
+	}
+	return supersedeDecision{
+		state: supersedeDrain, reason: v1alpha1.ConditionReasonOrphanedBaseline,
+		runMessage:  "Orphaned PR baseline: no active open Comparison references this run",
+		evalMessage: "skipped: orphaned PR baseline (no active open Comparison)",
+	}
+}
+
 // evaluateRunSupersession computes the supersession decision for run from
-// cluster state. Comparisons are listed for active PR candidate Runs and for
-// tracked-branch baseline Runs only after matching newer branch Runs are found;
-// meta.IsNoMatchError is tolerated when Comparison CRDs are absent from a
-// minimal client scheme.
+// cluster state. Comparisons are listed for active PR candidate Runs,
+// consumer-created unbranched PR baseline Runs, and tracked-branch baseline
+// Runs once matching newer branch Runs are found; meta.IsNoMatchError is
+// tolerated when Comparison CRDs are absent from a minimal client scheme.
 func (r *RunReconciler) evaluateRunSupersession(ctx context.Context, run *v1alpha1.Run) (supersedeDecision, error) {
 	alreadySuperseded := isRunSuperseded(run)
 	checkPrebuilds := isTrackedBranchBaselineRun(run) && !hasComparisonOwnerReference(run) && hasActivePrebuildsWithInputHash(run)
@@ -469,7 +585,7 @@ func (r *RunReconciler) evaluateRunSupersession(ctx context.Context, run *v1alph
 			return decision, nil
 		}
 	}
-	if !alreadySuperseded && isPRCandidateRun(run) {
+	if !alreadySuperseded && (isPRCandidateRun(run) || isUnbranchedPRBaselineRun(run)) {
 		if r.Client == nil {
 			return decision, nil
 		}
@@ -480,7 +596,10 @@ func (r *RunReconciler) evaluateRunSupersession(ctx context.Context, run *v1alph
 			}
 			return supersedeDecision{}, fmt.Errorf("listing comparisons for PR supersession check: %w", err)
 		}
-		return selectPRSupersedeDecision(run, comparisonList.Items), nil
+		if isPRCandidateRun(run) {
+			return selectPRSupersedeDecision(run, comparisonList.Items), nil
+		}
+		return selectOrphanedPRBaselineDecision(run, comparisonList.Items, r.now()), nil
 	}
 	if !isTrackedBranchBaselineRun(run) || hasComparisonOwnerReference(run) {
 		return decision, nil

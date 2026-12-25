@@ -22,12 +22,17 @@ import (
 const ConditionTypeDiscovered = "Discovered"
 
 // ConditionTypeSuperseded is the condition type reporting that a Run was drained
-// because a newer commit superseded it or its pull request was closed or merged.
+// because a newer commit superseded it, its pull request was closed or merged,
+// or no active open Comparison still references an orphaned PR baseline Run.
 const ConditionTypeSuperseded = "Superseded"
 
 // ConditionReasonSupersededByNewerCommit is the reason for ConditionTypeSuperseded when a
 // Run was superseded by a newer commit on the same tracked branch or pull request.
 const ConditionReasonSupersededByNewerCommit = "SupersededByNewerCommit"
+
+// ConditionReasonOrphanedBaseline is the reason for ConditionTypeSuperseded when a
+// consumer-created unbranched PR baseline Run is no longer referenced by any active open Comparison.
+const ConditionReasonOrphanedBaseline = "OrphanedBaseline"
 
 // FinalizerDiscoverySandbox is the finalizer placed on Runs to ensure discovery and eval sandboxes are deleted.
 const FinalizerDiscoverySandbox = "evalrunner.gke-labs.dev/discovery-sandbox"
