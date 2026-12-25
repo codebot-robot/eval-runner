@@ -108,6 +108,7 @@ func applyRunEvalSetFilter(view *RunDetailView, selectedEvalSet string) evalSetD
 	}
 	if selectedEvalSet != "" {
 		view.SelectedEvalSet = selectedEvalSet
+		view.MarkdownLink = withQueryParam(view.MarkdownLink, "evalSet", selectedEvalSet)
 		view.JSONLink = withQueryParam(view.JSONLink, "evalSet", selectedEvalSet)
 		view.Evals = slices.DeleteFunc(view.Evals, func(row RunEvalRow) bool { return row.EvalSet != selectedEvalSet })
 	}

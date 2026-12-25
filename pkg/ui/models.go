@@ -678,14 +678,16 @@ func formatSuiteStrataViews(strata []v1alpha1.SuiteStratumStatus) []SuiteStratum
 	return views
 }
 
-// RunDetailView is the view model for the /runs/<ns>/<name> detail page and .json endpoint.
+// RunDetailView is the view model for the /runs/<ns>/<name> detail page and .json/.md endpoints.
 type RunDetailView struct {
 	ActiveTab       NavTab               `json:"-"`
 	Repo            RepoRef              `json:"-"`
 	Name            string               `json:"name"`
 	Namespace       string               `json:"namespace,omitempty"`
 	LinkNamespace   string               `json:"-"`
+	MarkdownLink    string               `json:"-"`
 	JSONLink        string               `json:"-"`
+	Branch          string               `json:"-"`
 	SelectedEvalSet string               `json:"evalSet,omitempty"`
 	EvalSetFilters  []EvalSetFilterChip  `json:"-"`
 	Phase           v1alpha1.RunPhase    `json:"phase,omitempty"`
@@ -728,7 +730,8 @@ type RunDetailView struct {
 	CompactRates          string               `json:"-"`
 	SuiteEstimate         *SuiteEstimateView   `json:"suiteEstimate,omitempty"`
 
-	Evals []RunEvalRow `json:"evals,omitempty"`
+	Prebuilds []v1alpha1.PrebuildStatus `json:"-"`
+	Evals     []RunEvalRow              `json:"evals,omitempty"`
 }
 
 // ComparisonListItem represents a single comparison row in the /comparisons list view.
