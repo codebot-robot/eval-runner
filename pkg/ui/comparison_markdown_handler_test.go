@@ -107,7 +107,7 @@ func TestComparisonDetailMarkdownEndpoints(t *testing.T) {
 	for _, want := range []string{
 		"# pr-42 (PR #42 · gke-labs/eval-runner)",
 		"**Verdict:** REGRESSED (phase: Completed, P(improvement): 0.02)",
-		"[HTML](/github.com/gke-labs/eval-runner/comparisons/pr-42)",
+		"- **Links:** [HTML](/github.com/gke-labs/eval-runner/comparisons/pr-42) · [JSON](/github.com/gke-labs/eval-runner/comparisons/pr-42.json)",
 		"docs/readme",
 		"1 err: timeout",
 		"**Unrun new evals (1):** docs/unrun-eval",
@@ -123,11 +123,35 @@ func TestComparisonDetailMarkdownEndpoints(t *testing.T) {
 	if otherRedirect := get("/comparisons/team-a/pr-99.md"); otherRedirect.Code != http.StatusPermanentRedirect || otherRedirect.Header().Get("Location") != "/github.com/gke-labs/eval-runner/comparisons/pr-99.md?namespace=team-a" {
 		t.Errorf("non-default namespace redirect = %d %q", otherRedirect.Code, otherRedirect.Header().Get("Location"))
 	}
-	if otherNamespace := get("/github.com/gke-labs/eval-runner/comparisons/pr-99.md?namespace=team-a"); otherNamespace.Code != http.StatusOK || !strings.Contains(otherNamespace.Body.String(), "[HTML](/github.com/gke-labs/eval-runner/comparisons/pr-99?namespace=team-a)") {
-		t.Errorf("non-default namespace .md: status=%d body=%s", otherNamespace.Code, otherNamespace.Body.String())
-	}
-	if legacy := get("/comparisons/eval-runner/legacy-comp.md"); legacy.Code != http.StatusOK || legacy.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || !strings.Contains(legacy.Body.String(), "[HTML](/comparisons/eval-runner/legacy-comp)") {
-		t.Errorf("legacy comparison .md: status=%d contentType=%q body=%s", legacy.Code, legacy.Header().Get("Content-Type"), legacy.Body.String())
+	for _, check := range []struct {
+		path string
+		want string
+	}{
+		{
+			path: "/github.com/gke-labs/eval-runner/comparisons/pr-42.md?evalSet=docs",
+			want: "- **Links:** [HTML](/github.com/gke-labs/eval-runner/comparisons/pr-42?evalSet=docs) · [JSON](/github.com/gke-labs/eval-runner/comparisons/pr-42.json?evalSet=docs)",
+		},
+		{
+			path: "/github.com/gke-labs/eval-runner/comparisons/pr-99.md?namespace=team-a",
+			want: "- **Links:** [HTML](/github.com/gke-labs/eval-runner/comparisons/pr-99?namespace=team-a) · [JSON](/github.com/gke-labs/eval-runner/comparisons/pr-99.json?namespace=team-a)",
+		},
+		{
+			path: "/github.com/gke-labs/eval-runner/comparisons/pr-99.md?namespace=team-a&evalSet=docs",
+			want: "- **Links:** [HTML](/github.com/gke-labs/eval-runner/comparisons/pr-99?evalSet=docs&namespace=team-a) · [JSON](/github.com/gke-labs/eval-runner/comparisons/pr-99.json?evalSet=docs&namespace=team-a)",
+		},
+		{
+			path: "/comparisons/eval-runner/legacy-comp.md",
+			want: "- **Links:** [HTML](/comparisons/eval-runner/legacy-comp) · [JSON](/comparisons/eval-runner/legacy-comp.json)",
+		},
+		{
+			path: "/comparisons/eval-runner/legacy-comp.md?evalSet=docs",
+			want: "- **Links:** [HTML](/comparisons/eval-runner/legacy-comp?evalSet=docs) · [JSON](/comparisons/eval-runner/legacy-comp.json?evalSet=docs)",
+		},
+	} {
+		resp := get(check.path)
+		if resp.Code != http.StatusOK || resp.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || !strings.Contains(resp.Body.String(), check.want) {
+			t.Errorf("GET %s: status=%d contentType=%q missing %q:\n%s", check.path, resp.Code, resp.Header().Get("Content-Type"), check.want, resp.Body.String())
+		}
 	}
 
 	for _, pair := range [][2]string{

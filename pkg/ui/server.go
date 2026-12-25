@@ -2199,8 +2199,11 @@ func (s *Server) handleComparisonDetail(w http.ResponseWriter, r *http.Request) 
 		view, _, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, RepoRef{}, selectedEvalSet)
 		writeDetailJSON(w, view)
 	case wantMarkdown:
-		htmlURL := withQueryParam(comparisonDetailURL(RepoRef{}, comp.Name, "", s.linkNamespace(ns), cmp.Or(comp.Namespace, ns)), "evalSet", selectedEvalSet)
-		s.renderComparisonDetailMarkdown(w, r, &comp, ns, RepoRef{}, htmlURL, "")
+		linkNamespace := s.linkNamespace(ns)
+		legacyNamespace := cmp.Or(comp.Namespace, ns)
+		htmlURL := withQueryParam(comparisonDetailURL(RepoRef{}, comp.Name, "", linkNamespace, legacyNamespace), "evalSet", selectedEvalSet)
+		jsonURL := withQueryParam(comparisonDetailURL(RepoRef{}, comp.Name, ".json", linkNamespace, legacyNamespace), "evalSet", selectedEvalSet)
+		s.renderComparisonDetailMarkdown(w, r, &comp, ns, RepoRef{}, htmlURL, jsonURL)
 	default:
 		s.renderComparisonDetail(w, r, &comp, ns, RepoRef{}, nil)
 	}
@@ -2251,8 +2254,11 @@ func (s *Server) handleRepoComparisonDetail(w http.ResponseWriter, r *http.Reque
 		view, _, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, ref, selectedEvalSet)
 		writeDetailJSON(w, view)
 	case wantMarkdown:
-		htmlURL := withQueryParam(comparisonDetailURL(ref, comp.Name, "", s.linkNamespace(ns), cmp.Or(comp.Namespace, ns)), "evalSet", selectedEvalSet)
-		s.renderComparisonDetailMarkdown(w, r, &comp, ns, ref, htmlURL, "")
+		linkNamespace := s.linkNamespace(ns)
+		legacyNamespace := cmp.Or(comp.Namespace, ns)
+		htmlURL := withQueryParam(comparisonDetailURL(ref, comp.Name, "", linkNamespace, legacyNamespace), "evalSet", selectedEvalSet)
+		jsonURL := withQueryParam(comparisonDetailURL(ref, comp.Name, ".json", linkNamespace, legacyNamespace), "evalSet", selectedEvalSet)
+		s.renderComparisonDetailMarkdown(w, r, &comp, ns, ref, htmlURL, jsonURL)
 	default:
 		s.renderComparisonDetail(w, r, &comp, ns, ref, nil)
 	}
