@@ -279,12 +279,13 @@ type RepoBranchOption struct {
 	Active bool   `json:"active,omitempty"`
 }
 
-// RepoOverviewView is the view model for the repository overview page (GET /{host}/{owner}/{repo}) and .json endpoint.
+// RepoOverviewView is the view model for the repository overview page (GET /{host}/{owner}/{repo}) and .json/.md endpoints.
 type RepoOverviewView struct {
 	ActiveTab         NavTab                     `json:"-"`
 	Repo              RepoRef                    `json:"repo"`
 	Namespace         string                     `json:"namespace,omitempty"`
 	LinkNamespace     string                     `json:"-"`
+	MarkdownLink      string                     `json:"-"`
 	JSONLink          string                     `json:"-"`
 	Branch            string                     `json:"branch,omitempty"`
 	ExplicitBranch    string                     `json:"-"`
