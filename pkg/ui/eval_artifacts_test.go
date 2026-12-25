@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1112,6 +1113,161 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 		}
 		if strings.Contains(rendered, "<script") {
 			t.Errorf("found unescaped <script> tag in rendered sample page")
+		}
+	})
+}
+
+func TestServerSampleTranscript_ATIFTrajectory(t *testing.T) {
+	baseDir := t.TempDir()
+	sink := &artifacts.LocalDirStore{BaseDir: baseDir}
+	const runName, ns, commit, model = "atif-run", "eval-runner", "1234567890abcdef", "gemini-2.5-pro"
+
+	reward, err := artifacts.ParseHarborRewardJSON([]byte(`{"reward": 1.0}`))
+	if err != nil {
+		t.Fatalf("ParseHarborRewardJSON: %v", err)
+	}
+	storeLog := func(evalID string, logBytes []byte) artifacts.StoredArtifact {
+		t.Helper()
+		stored, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
+			RunName: runName, RunNamespace: ns, Commit: commit, EvalID: evalID,
+		}, "results.json", logBytes)
+		if err != nil {
+			t.Fatalf("StoreArtifact(%s): %v", evalID, err)
+		}
+		return stored
+	}
+	storeRewardLog := func(evalID string) artifacts.StoredArtifact {
+		t.Helper()
+		inspectBytes, err := artifacts.HarborRewardToInspectLog(reward, evalID, model)
+		if err != nil {
+			t.Fatalf("HarborRewardToInspectLog(%s): %v", evalID, err)
+		}
+		return storeLog(evalID, inspectBytes)
+	}
+	storeATIF := func(targetCommit, evalID, filename string, data []byte) string {
+		t.Helper()
+		storedPath, err := artifacts.StoreEvalFile(t.Context(), sink, artifacts.RunMetadata{
+			RunName: runName, RunNamespace: ns, Commit: targetCommit, EvalID: evalID,
+		}, filename, data)
+		if err != nil {
+			t.Fatalf("StoreEvalFile(%s/%s): %v", evalID, filename, err)
+		}
+		return storedPath
+	}
+
+	validATIF := []byte(`{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
+{"type":"trajectory","trajectory_id":"traj-1","trajectory":{"agent":{"name":"claude-code"}}}
+{"type":"step","trajectory_id":"traj-1","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"Fix the failing auth test."}]}}
+{"type":"step","trajectory_id":"traj-1","step":{"step_id":2,"source":"agent","content":[{"type":"reasoning","reasoning":{"text":"Inspecting failing package first."}},{"type":"action","action_id":"a1"},{"type":"text","text":"Updated auth check and verified tests pass."}],"actions":[{"action_id":"a1","type":"tool","name":"bash","canonical":{"type":"shell_command","shell_command":{"command":"go test ./auth","exit_code":0}},"output":[{"type":"text","text":"ok github.com/example/auth"}]}]}}
+`)
+	var boundedBuffer bytes.Buffer
+	fmt.Fprintf(&boundedBuffer, "{\"type\":\"meta\",\"meta\":{\"schema_version\":\"ATIF-v2.0\",\"document_type\":\"trajectories\"}}\n{\"type\":\"trajectory\",\"trajectory_id\":\"traj-big\",\"trajectory\":{}}\n{\"type\":\"step\",\"trajectory_id\":\"traj-big\",\"step\":{\"step_id\":1,\"source\":\"user\",\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n",
+		"LONG_START_"+strings.Repeat("x", maxMessageBytes+512)+"_LONG_END")
+	for stepID := 2; stepID <= maxEvents+5; stepID++ {
+		fmt.Fprintf(&boundedBuffer, "{\"type\":\"step\",\"trajectory_id\":\"traj-big\",\"step\":{\"step_id\":%d,\"source\":\"agent\",\"content\":[{\"type\":\"text\",\"text\":\"step-%d\"}]}}\n", stepID, stepID)
+	}
+
+	validATIFPath := storeATIF(commit, "harbor/fix_auth", "logs-trajectory.atif.jsonl", validATIF)
+	boundedATIFPath := storeATIF(commit, "harbor/bounded", "logs-agent.atif.jsonl", boundedBuffer.Bytes())
+	malformedPath := storeATIF(commit, "harbor/malformed", "logs-trajectory.atif.jsonl", []byte("{not valid atif json\n"))
+	otherCommitATIFPath := storeATIF("deadbeef00000000", "harbor/cross_commit", "logs-trajectory.atif.jsonl",
+		[]byte(strings.ReplaceAll(string(validATIF), "Fix the failing auth test.", "SECRET_OTHER_COMMIT")))
+	multiSampleATIFPath := storeATIF(commit, "multi/two_samples", "logs-trajectory.atif.jsonl", validATIF)
+	multiSampleLog := storeLog("multi/two_samples", []byte(`{"version":2,"status":"success","eval":{"task":"multi/two_samples","model":"gemini-2.5-pro"},"samples":[{"id":"sample-a","epoch":1,"scores":{"reward":{"value":1.0}}},{"id":"sample-b","epoch":1,"scores":{"reward":{"value":0.0}}}]}`))
+
+	evalWithLog := func(evalID string, storedLog artifacts.StoredArtifact, artifactName, artifactPath string, sizeBytes int64) v1alpha1.EvalStatus {
+		return v1alpha1.EvalStatus{
+			ID: evalID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: storedLog.Location, LogHash: storedLog.Hash,
+			Artifacts: []v1alpha1.EvalArtifact{{Name: artifactName, Path: artifactPath, SizeBytes: sizeBytes}},
+		}
+	}
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: runName, Namespace: ns},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: commit}, Model: model},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				evalWithLog("harbor/fix_auth", storeRewardLog("harbor/fix_auth"), "trajectory.atif.jsonl", validATIFPath, int64(len(validATIF))),
+				evalWithLog("harbor/bounded", storeRewardLog("harbor/bounded"), "agent.atif.jsonl", boundedATIFPath, int64(boundedBuffer.Len())),
+				evalWithLog("harbor/malformed", storeRewardLog("harbor/malformed"), "trajectory.atif.jsonl", malformedPath, 21),
+				evalWithLog("harbor/missing", storeRewardLog("harbor/missing"), "trajectory.atif.jsonl", filepath.Join(baseDir, "runs", commit, "harbor%2Fmissing", "logs-trajectory.atif.jsonl"), 128),
+				evalWithLog("harbor/oversized", storeRewardLog("harbor/oversized"), "trajectory.atif.jsonl", validATIFPath, artifacts.DefaultMaxLoadBytes+1),
+				evalWithLog("harbor/cross_commit", storeRewardLog("harbor/cross_commit"), "trajectory.atif.jsonl", otherCommitATIFPath, int64(len(validATIF))),
+				evalWithLog("multi/two_samples", multiSampleLog, "trajectory.atif.jsonl", multiSampleATIFPath, int64(len(validATIF))),
+			},
+		},
+	}
+
+	server := NewServer(Config{
+		Client: fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(run).Build(), DefaultNamespace: ns, ArtifactSink: sink,
+	})
+	getBody := func(t *testing.T, requestPath string) string {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		server.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, requestPath, nil))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET %s: status = %d, want 200; body = %s", requestPath, resp.Code, resp.Body.String())
+		}
+		return resp.Body.String()
+	}
+	samplePath := func(evalID, sampleID string) string {
+		return "/github.com/gke-labs/eval-runner/runs/atif-run/evals/" + url.PathEscape(evalID) + "/samples/" + url.PathEscape(sampleID)
+	}
+
+	t.Run("RendersATIFStepsAndKeepsRawArtifactVisible", func(t *testing.T) {
+		body := getBody(t, samplePath("harbor/fix_auth", "harbor/fix_auth"))
+		artifactHref := "/github.com/gke-labs/eval-runner/runs/atif-run/evals/" + url.PathEscape("harbor/fix_auth") + "/artifacts/trajectory.atif.jsonl"
+		for _, want := range []string{
+			"Fix the failing auth test.", `<span class="k">reasoning</span>`, "Inspecting failing package first.",
+			`shell_command(command=&#34;go test ./auth&#34;)`, "ok github.com/example/auth",
+			"Updated auth check and verified tests pass.", "Logs &amp; Artifacts", `href="` + artifactHref + `"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("sample page missing %q", want)
+			}
+		}
+		samplesBody := getBody(t, "/github.com/gke-labs/eval-runner/runs/atif-run/evals/"+url.PathEscape("harbor/fix_auth")+"/samples")
+		if !strings.Contains(samplesBody, `download="trajectory.atif.jsonl"`) {
+			t.Errorf("samples page did not expose downloadable trajectory.atif.jsonl")
+		}
+		if rawBody := getBody(t, artifactHref); rawBody != string(validATIF) {
+			t.Errorf("GET %s: raw ATIF body mismatch", artifactHref)
+		}
+	})
+
+	t.Run("AppliesEventAndMessageTruncationBounds", func(t *testing.T) {
+		body := getBody(t, samplePath("harbor/bounded", "harbor/bounded"))
+		for _, want := range []string{
+			"LONG_START_", fmt.Sprintf("[Transcript truncated: showing first %d of %d events]", maxEvents, maxEvents+5), fmt.Sprintf("step-%d", maxEvents),
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("bounded sample page missing %q", want)
+			}
+		}
+		if strings.Contains(body, "_LONG_END") || strings.Contains(body, fmt.Sprintf("step-%d", maxEvents+1)) {
+			t.Errorf("expected ATIF transcript to respect maxMessageBytes and maxEvents bounds")
+		}
+	})
+
+	t.Run("DoesNotAttachEvalATIFToMultiSampleEval", func(t *testing.T) {
+		body := getBody(t, samplePath("multi/two_samples", "sample-a"))
+		if strings.Contains(body, "Fix the failing auth test.") {
+			t.Errorf("eval-level ATIF trajectory must not be attached to multi-sample eval samples")
+		}
+		if !strings.Contains(body, "No transcript events recorded for this sample.") || !strings.Contains(body, "trajectory.atif.jsonl") {
+			t.Errorf("expected empty transcript fallback with raw trajectory.atif.jsonl still listed")
+		}
+	})
+
+	t.Run("DegradesGracefullyWhenATIFInvalidMissingOversizedOrDisallowed", func(t *testing.T) {
+		for _, evalID := range []string{"harbor/malformed", "harbor/missing", "harbor/oversized", "harbor/cross_commit"} {
+			body := getBody(t, samplePath(evalID, evalID))
+			if !strings.Contains(body, "No transcript events recorded for this sample.") || !strings.Contains(body, "trajectory.atif.jsonl") {
+				t.Errorf("%s: expected empty transcript fallback and raw artifact link", evalID)
+			}
+			if strings.Contains(body, "SECRET_OTHER_COMMIT") {
+				t.Errorf("%s: cross-commit ATIF content leaked", evalID)
+			}
 		}
 	})
 }
