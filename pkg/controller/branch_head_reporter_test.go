@@ -1964,3 +1964,83 @@ func TestBranchHeadReporting_MultiModelPrimaryOnly(t *testing.T) {
 		t.Errorf("expected MatchesRef to reject mismatched host")
 	}
 }
+
+func TestBranchHeadReporting_ShortCircuitStaleCommits(t *testing.T) {
+	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	rate := 1.0
+	makeRun := func(namespace, name, sha string, commitTime, createdAt time.Time, phase v1alpha1.RunPhase) *v1alpha1.Run {
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: namespace, CreationTimestamp: metav1.NewTime(createdAt),
+				Labels: map[string]string{consumer.LabelTargetRepo: "gke-labs_eval-runner", consumer.LabelBranch: "main", consumer.LabelHeadSHA: sha},
+			},
+			Spec:   v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: sha}, Model: "google/gemini-3.8-flash"},
+			Status: v1alpha1.RunStatus{Phase: phase, Evals: []v1alpha1.EvalStatus{{ID: "eval-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 8, SuccessRate: &rate}}},
+		}
+		if !commitTime.IsZero() {
+			run.Annotations = map[string]string{consumer.AnnotationCommitTime: commitTime.Format(time.RFC3339)}
+		}
+		return run
+	}
+
+	olderRun := makeRun("eval-runner", "base-old", "1111111", now.Add(-time.Hour), now.Add(-time.Hour), v1alpha1.RunPhaseCompleted)
+	tieLowerRun := makeRun("eval-runner", "base-tie", "aaaaaaa", now, now, v1alpha1.RunPhaseCompleted)
+	headRun := makeRun("eval-runner", "base-head", "bbbbbbb", now, now, v1alpha1.RunPhaseCompleted)
+	noTimeRun := makeRun("eval-runner", "base-notime", "0000000", time.Time{}, now.Add(-2*time.Hour), v1alpha1.RunPhaseCompleted)
+	otherNamespaceRun := makeRun("other-ns", "base-other-ns", "1111111", now.Add(-time.Hour), now.Add(-time.Hour), v1alpha1.RunPhaseCompleted)
+	inProgressNoTime := makeRun("eval-runner", "base-wip-notime", "9999999", time.Time{}, now.Add(2*time.Hour), v1alpha1.RunPhasePending)
+	initialObjects := []client.Object{olderRun, tieLowerRun, headRun, noTimeRun, otherNamespaceRun, inProgressNoTime}
+
+	ghServer := github.NewFakeGitHubServer()
+	defer ghServer.Close()
+	listCalls := 0
+	kubeClient := fake.NewClientBuilder().WithScheme(setupScheme(t)).
+		WithObjects(initialObjects...).WithStatusSubresource(initialObjects...).
+		WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*v1alpha1.RunList); ok {
+				listCalls++
+			}
+			return cl.List(ctx, list, opts...)
+		}}).Build()
+	reconciler := &RunReconciler{Client: kubeClient, GitHubClient: ghServer.Client("test-token"), Now: func() time.Time { return now }}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertListCalls := func(run *v1alpha1.Run, want int) {
+		t.Helper()
+		must(reconciler.reportBranchHeadTerminal(t.Context(), run))
+		if listCalls != want {
+			t.Fatalf("after %s: listCalls=%d, want %d", run.Name, listCalls, want)
+		}
+	}
+
+	// An in-progress run without commit-time (even with a newer CreationTimestamp) must not poison the watermark.
+	must(reconciler.reportBranchHeadInProgress(t.Context(), inProgressNoTime))
+	must(kubeClient.Delete(t.Context(), inProgressNoTime))
+	assertListCalls(headRun, 1)
+
+	// Stale timestamp and tie-breaker SHA skip RunList; fallback CreationTimestamp and other namespace still list.
+	assertListCalls(olderRun, 1)
+	assertListCalls(tieLowerRun, 1)
+	assertListCalls(noTimeRun, 2)
+	assertListCalls(otherNamespaceRun, 3)
+
+	// HEAD top-up and newer commit list and report; in-progress newer commit short-circuits older terminal runs.
+	topUpRun := makeRun("eval-runner", "base-head-2", "bbbbbbb", now, now, v1alpha1.RunPhaseCompleted)
+	topUpRun.Labels[consumer.LabelTopUp] = "2"
+	must(kubeClient.Create(t.Context(), topUpRun))
+	assertListCalls(topUpRun, 4)
+	newerRun := makeRun("eval-runner", "base-newer", "ccccccc", now.Add(time.Hour), now.Add(time.Hour), v1alpha1.RunPhaseCompleted)
+	must(kubeClient.Create(t.Context(), newerRun))
+	assertListCalls(newerRun, 5)
+	if runs := ghServer.CheckRuns(); len(runs) != 4 || runs[1].HeadSHA != "bbbbbbb" || !strings.Contains(runs[1].Title, "n=16") || runs[3].HeadSHA != "ccccccc" {
+		t.Fatalf("unexpected checkRuns=%+v", runs)
+	}
+	inProgressNewer := makeRun("eval-runner", "base-newest", "ddddddd", now.Add(2*time.Hour), now.Add(2*time.Hour), v1alpha1.RunPhasePending)
+	must(kubeClient.Create(t.Context(), inProgressNewer))
+	must(reconciler.reportBranchHeadInProgress(t.Context(), inProgressNewer))
+	assertListCalls(newerRun, 5)
+}

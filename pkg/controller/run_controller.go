@@ -392,8 +392,9 @@ type RunReconciler struct {
 	discoveryTrackerMu sync.Mutex
 	discoveryTrackers  map[types.NamespacedName]*discoveryAttemptTracker
 
-	branchReportMu    sync.Mutex
-	branchReportLocks map[string]*sync.Mutex
+	branchReportMu      sync.Mutex
+	branchReportLocks   map[string]*sync.Mutex
+	observedBranchHeads map[branchHeadKey]observedBranchHead
 
 	// VerifyStagingDir overrides the temporary directory used to stage verify-only repository
 	// archives during agent Sessions. Defaults to <os.TempDir()>/eval-runner-verify.
