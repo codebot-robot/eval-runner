@@ -3635,25 +3635,27 @@ func ShortCommit(c string) string {
 
 // EvalSampleRow represents an individual sample row in the eval samples list.
 type EvalSampleRow struct {
-	ID            string
-	EscapedID     string
-	AnchorID      string
-	Score         string
-	Status        string // "pass", "fail", "error", "unknown"
-	StatusClass   string // "good", "bad", "neutral"
-	Error         string
-	ErrorPreview  string
-	InputPreview  string
-	OutputPreview string
+	ID            string `json:"id"`
+	EscapedID     string `json:"-"`
+	AnchorID      string `json:"-"`
+	Score         string `json:"score,omitempty"`
+	Status        string `json:"status,omitempty"` // "pass", "fail", "error", "unknown"
+	StatusClass   string `json:"-"`                // "good", "bad", "neutral"
+	Error         string `json:"error,omitempty"`
+	ErrorPreview  string `json:"-"`
+	InputPreview  string `json:"inputPreview,omitempty"`
+	OutputPreview string `json:"outputPreview,omitempty"`
 	// Target is the sample target ("Pass rule"); TargetPreview is its truncated form.
-	Target        string
-	TargetPreview string
+	Target        string `json:"target,omitempty"`
+	TargetPreview string `json:"-"`
 	// Explanation is the scorer's explanation ("Grader reason"); ExplanationPreview is its truncated form.
-	Explanation        string
-	ExplanationPreview string
-	LatencyStr         string
-	TokensStr          string
-	Link               string
+	Explanation        string               `json:"explanation,omitempty"`
+	ExplanationPreview string               `json:"-"`
+	LatencyStr         string               `json:"-"`
+	LatencySeconds     *float64             `json:"latencySeconds,omitempty"`
+	TokensStr          string               `json:"-"`
+	Tokens             *v1alpha1.EvalTokens `json:"tokens,omitempty"`
+	Link               string               `json:"link,omitempty"`
 }
 
 // RowAnchorID returns a deterministic HTML id fragment for this sample row.
@@ -3732,48 +3734,50 @@ func IsPreviewableArtifact(name string) bool {
 	return false
 }
 
-// EvalSamplesListView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples.
+// EvalSamplesListView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples
+// and its .json endpoint.
 type EvalSamplesListView struct {
-	ActiveTab        NavTab
-	Repo             RepoRef
-	Namespace        string
-	LinkNamespace    string
-	OverviewLink     string
-	EvalDetailLink   string
-	RunLink          string
-	RunName          string
-	EvalID           string
-	EscapedEvalID    string
-	Phase            v1alpha1.EvalPhase
-	PhaseChip        string
-	EvalMessage      string
-	ErrorSamples     int
-	ErrorSummary     string
-	Commit           string
-	Model            string
-	LogPath          string
-	Artifacts        []EvalArtifactRow
-	Samples          []EvalSampleRow
-	TotalSamples     int
-	Page             int
-	PageSize         int
-	TotalPages       int
-	ShowingStart     int
-	ShowingEnd       int
-	HasPrev          bool
-	PrevLink         string
-	HasNext          bool
-	NextLink         string
-	IsTruncatedLog   bool
-	TruncatedMessage string
-	NoResultsMessage string
-	WarningMessage   string
-	WarningLogPath   string
-	WarningLogURL    string
-	StorageMessage   string
-	LoadErrorMessage string
-	ArtifactFooter   string
-	Version          string
+	ActiveTab        NavTab             `json:"-"`
+	Repo             RepoRef            `json:"-"`
+	Namespace        string             `json:"namespace,omitempty"`
+	LinkNamespace    string             `json:"-"`
+	JSONLink         string             `json:"-"`
+	OverviewLink     string             `json:"-"`
+	EvalDetailLink   string             `json:"-"`
+	RunLink          string             `json:"-"`
+	RunName          string             `json:"runName"`
+	EvalID           string             `json:"evalID"`
+	EscapedEvalID    string             `json:"-"`
+	Phase            v1alpha1.EvalPhase `json:"phase,omitempty"`
+	PhaseChip        string             `json:"-"`
+	EvalMessage      string             `json:"evalMessage,omitempty"`
+	ErrorSamples     int                `json:"errorSamples,omitempty"`
+	ErrorSummary     string             `json:"errorSummary,omitempty"`
+	Commit           string             `json:"commit,omitempty"`
+	Model            string             `json:"model,omitempty"`
+	LogPath          string             `json:"logPath,omitempty"`
+	Artifacts        []EvalArtifactRow  `json:"artifacts,omitempty"`
+	Samples          []EvalSampleRow    `json:"samples,omitempty"`
+	TotalSamples     int                `json:"totalSamples,omitempty"`
+	Page             int                `json:"page,omitempty"`
+	PageSize         int                `json:"pageSize,omitempty"`
+	TotalPages       int                `json:"totalPages,omitempty"`
+	ShowingStart     int                `json:"-"`
+	ShowingEnd       int                `json:"-"`
+	HasPrev          bool               `json:"-"`
+	PrevLink         string             `json:"-"`
+	HasNext          bool               `json:"-"`
+	NextLink         string             `json:"-"`
+	IsTruncatedLog   bool               `json:"-"`
+	TruncatedMessage string             `json:"-"`
+	NoResultsMessage string             `json:"noResultsMessage,omitempty"`
+	WarningMessage   string             `json:"warningMessage,omitempty"`
+	WarningLogPath   string             `json:"-"`
+	WarningLogURL    string             `json:"-"`
+	StorageMessage   string             `json:"-"`
+	LoadErrorMessage string             `json:"-"`
+	ArtifactFooter   string             `json:"-"`
+	Version          string             `json:"-"`
 }
 
 // HasPreviewableArtifacts reports whether any artifact row supports inline preview.

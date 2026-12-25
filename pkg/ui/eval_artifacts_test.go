@@ -66,6 +66,7 @@ func TestParseRunTaskRest_ArtifactsAndSamples(t *testing.T) {
 		wantKind     runEvalRouteKind
 		wantEvalID   string
 		wantSampleID string
+		wantFormat   string
 		wantArtifact string
 		wantInvalid  bool
 	}{
@@ -76,6 +77,67 @@ func TestParseRunTaskRest_ArtifactsAndSamples(t *testing.T) {
 			wantKind:     runEvalRouteSamples,
 			wantEvalID:   "triage/runbook_lookup",
 			wantSampleID: "",
+		},
+		{
+			name:         "samples list json",
+			rest:         "triage%2Frunbook_lookup/samples.json",
+			wantOK:       true,
+			wantKind:     runEvalRouteSamples,
+			wantEvalID:   "triage/runbook_lookup",
+			wantSampleID: "",
+			wantFormat:   ".json",
+		},
+		{
+			name:         "samples list json with eval ID containing samples",
+			rest:         "suite/samples/eval/samples.json",
+			wantOK:       true,
+			wantKind:     runEvalRouteSamples,
+			wantEvalID:   "suite/samples/eval",
+			wantSampleID: "",
+			wantFormat:   ".json",
+		},
+		{
+			name:         "samples list json with eval ID named samples",
+			rest:         "samples/samples.json",
+			wantOK:       true,
+			wantKind:     runEvalRouteSamples,
+			wantEvalID:   "samples",
+			wantSampleID: "",
+			wantFormat:   ".json",
+		},
+		{
+			name:         "samples list json with eval ID named artifacts",
+			rest:         "artifacts/samples.json",
+			wantOK:       true,
+			wantKind:     runEvalRouteSamples,
+			wantEvalID:   "artifacts",
+			wantSampleID: "",
+			wantFormat:   ".json",
+		},
+		{
+			name:         "samples list json query escape hatch",
+			rest:         "samples.json",
+			query:        url.Values{"eval": {"triage/runbook_lookup"}},
+			wantOK:       true,
+			wantKind:     runEvalRouteSamples,
+			wantEvalID:   "triage/runbook_lookup",
+			wantSampleID: "",
+			wantFormat:   ".json",
+		},
+		{
+			name:   "samples list json trailing slash rejected",
+			rest:   "triage/runbook_lookup/samples.json/",
+			wantOK: false,
+		},
+		{
+			name:         "sample transcript json escape hatch preserved",
+			rest:         "triage/runbook_lookup/samples.json",
+			query:        url.Values{"sample": {"s1"}},
+			wantOK:       true,
+			wantKind:     runEvalRouteSamples,
+			wantEvalID:   "triage/runbook_lookup",
+			wantSampleID: "s1",
+			wantFormat:   ".json",
 		},
 		{
 			name:         "sample detail",
@@ -177,6 +239,9 @@ func TestParseRunTaskRest_ArtifactsAndSamples(t *testing.T) {
 			}
 			if got.sampleID != testCase.wantSampleID {
 				t.Errorf("sampleID = %q, want %q", got.sampleID, testCase.wantSampleID)
+			}
+			if got.format != testCase.wantFormat {
+				t.Errorf("format = %q, want %q", got.format, testCase.wantFormat)
 			}
 			if got.artifactName != testCase.wantArtifact {
 				t.Errorf("artifactName = %q, want %q", got.artifactName, testCase.wantArtifact)
@@ -1594,6 +1659,68 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 		t.Errorf("artifact samples.md = %d body=%q", response.Code, response.Body.String())
 	}
 
+	// Eval samples list .json endpoint: repo-scoped, escape hatch, legacy, redirect, HTML links, and UI-chrome cleanliness.
+	decodeSamplesListJSON := func(t *testing.T, path string) (EvalSamplesListView, string) {
+		t.Helper()
+		resp := get(path)
+		if resp.Code != http.StatusOK || resp.Header().Get("Content-Type") != "application/json; charset=utf-8" || resp.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("GET %s = %d (ct=%q, nosniff=%q)", path, resp.Code, resp.Header().Get("Content-Type"), resp.Header().Get("X-Content-Type-Options"))
+		}
+		var listView EvalSamplesListView
+		if err := json.Unmarshal(resp.Body.Bytes(), &listView); err != nil {
+			t.Fatalf("GET %s json.Unmarshal: %v", path, err)
+		}
+		return listView, resp.Body.String()
+	}
+	listBase := "/github.com/gke-labs/eval-runner/runs/sample-run/evals/" + url.PathEscape("harbor/fix_auth") + "/samples"
+	listView, listRaw := decodeSamplesListJSON(t, listBase+".json")
+	for _, forbidden := range []string{
+		`"ActiveTab"`, `"Repo"`, `"LinkNamespace"`, `"JSONLink"`, `"OverviewLink"`, `"EvalDetailLink"`, `"RunLink"`,
+		`"EscapedEvalID"`, `"PhaseChip"`, `"ShowingStart"`, `"ShowingEnd"`, `"HasPrev"`, `"PrevLink"`, `"HasNext"`,
+		`"NextLink"`, `"IsTruncatedLog"`, `"TruncatedMessage"`, `"WarningLogPath"`, `"WarningLogURL"`,
+		`"StorageMessage"`, `"LoadErrorMessage"`, `"ArtifactFooter"`, `"Version"`, `"EscapedID"`, `"AnchorID"`,
+		`"StatusClass"`, `"ErrorPreview"`, `"TargetPreview"`, `"ExplanationPreview"`, `"LatencyStr"`, `"TokensStr"`, `"SizeText"`,
+	} {
+		if strings.Contains(listRaw, forbidden) {
+			t.Errorf("samples list JSON leaked UI chrome key %s", forbidden)
+		}
+	}
+	if listView.RunName != "sample-run" || listView.EvalID != "harbor/fix_auth" || listView.Phase != v1alpha1.EvalPhaseCompleted ||
+		listView.TotalSamples != 1 || listView.Page != 1 || listView.TotalPages != 1 || len(listView.Artifacts) != 3 || len(listView.Samples) != 1 {
+		t.Errorf("unexpected samples list JSON metadata: %+v", listView)
+	}
+	row := listView.Samples[0]
+	if row.ID != "case.1" || row.Score != "0.75" || row.Status != "error" || row.Error != "exit status 1" ||
+		row.LatencySeconds == nil || *row.LatencySeconds != 12.5 || row.Tokens == nil || row.Tokens.Total != 1500 ||
+		row.Target != "All auth tests pass" || row.Explanation != "partial fix" || row.Link != basePath {
+		t.Errorf("unexpected sample row in samples list JSON: %+v", row)
+	}
+	for _, listPath := range []string{
+		listBase + ".json?sample=",
+		listBase + ".json?view=transcript",
+		"/github.com/gke-labs/eval-runner/runs/sample-run/evals/samples.json?eval=harbor/fix_auth",
+	} {
+		if got, _ := decodeSamplesListJSON(t, listPath); got.EvalID != "harbor/fix_auth" || len(got.Samples) != 1 {
+			t.Errorf("GET %s decoded evalID=%q samples=%d, want harbor/fix_auth with 1 sample", listPath, got.EvalID, len(got.Samples))
+		}
+	}
+	legacyListBase := "/runs/eval-runner/legacy-run/evals/" + url.PathEscape("legacy/check") + "/samples"
+	if got, _ := decodeSamplesListJSON(t, legacyListBase+".json"); got.EvalID != "legacy/check" || len(got.Samples) != 1 || got.Samples[0].Link != legacyBase {
+		t.Errorf("legacy samples.json = %+v", got)
+	}
+	if redirect := get("/runs/eval-runner/sample-run/evals/" + url.PathEscape("harbor/fix_auth") + "/samples.json"); redirect.Code != http.StatusPermanentRedirect || redirect.Header().Get("Location") != listBase+".json" {
+		t.Errorf("legacy samples.json redirect = %d loc=%q, want 308 %q", redirect.Code, redirect.Header().Get("Location"), listBase+".json")
+	}
+	for _, htmlListPath := range []string{listBase, legacyListBase} {
+		resp := get(htmlListPath)
+		body := resp.Body.String()
+		if resp.Code != http.StatusOK ||
+			!strings.Contains(body, `<link rel="alternate" type="application/json" href="`+htmlListPath+`.json">`) ||
+			!strings.Contains(body, `href="`+htmlListPath+`.json" style="color:var(--muted)">JSON</a>`) {
+			t.Errorf("GET %s missing alternate/header JSON links (code=%d)", htmlListPath, resp.Code)
+		}
+	}
+
 	for _, check := range []struct {
 		path string
 		want int
@@ -1603,8 +1730,11 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples/missing.json", http.StatusNotFound},
 		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples/.json", http.StatusNotFound},
 		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/bench%2Fcorrupt/samples/s1.json", http.StatusNotFound},
-		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples.json", http.StatusNotFound},
-		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/samples.json?eval=harbor/fix_auth", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/missing/evals/harbor%2Ffix_auth/samples.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/missing/samples.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/samples.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples.json/", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/bench%2Fcorrupt/samples.json", http.StatusNotFound},
 		{"/github.com/gke-labs/eval-runner/runs/missing/evals/harbor%2Ffix_auth/samples/case.1.md", http.StatusNotFound},
 		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples/missing.md", http.StatusNotFound},
 		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples/.md", http.StatusNotFound},
@@ -1614,6 +1744,9 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/samples.md?eval=harbor/fix_auth&sample=", http.StatusNotFound},
 		{"/runs/BAD_NS/legacy-run/evals/legacy%2Fcheck/samples/s1.json", http.StatusBadRequest},
 		{"/runs/eval-runner/bad..run/evals/legacy%2Fcheck/samples/s1.json", http.StatusBadRequest},
+		{"/runs/BAD_NS/legacy-run/evals/legacy%2Fcheck/samples.json", http.StatusBadRequest},
+		{"/github.com/gke-labs/eval-runner/runs/bad..run/evals/harbor%2Ffix_auth/samples.json", http.StatusBadRequest},
+		{listBase + ".json?namespace=BAD_NS", http.StatusBadRequest},
 		{"/github.com/gke-labs/eval-runner/runs/bad..run/evals/harbor%2Ffix_auth/samples/case.1.json", http.StatusBadRequest},
 		{basePath + ".json?namespace=BAD_NS", http.StatusBadRequest},
 		{"/github.com/gke-labs/eval-runner/runs/bad..run/evals/harbor%2Ffix_auth/samples/case.1.md", http.StatusBadRequest},
@@ -1625,11 +1758,11 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 	}
 
 	noStorageServer := NewServer(Config{Client: fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(repoRun).Build(), DefaultNamespace: "eval-runner"})
-	for _, suffix := range []string{".json", ".md"} {
+	for _, target := range []string{basePath + ".json", basePath + ".md", listBase + ".json"} {
 		noStorageRecorder := httptest.NewRecorder()
-		noStorageServer.ServeHTTP(noStorageRecorder, httptest.NewRequest(http.MethodGet, basePath+suffix, nil))
+		noStorageServer.ServeHTTP(noStorageRecorder, httptest.NewRequest(http.MethodGet, target, nil))
 		if noStorageRecorder.Code != http.StatusServiceUnavailable {
-			t.Errorf("no-storage GET %s%s = %d, want 503", basePath, suffix, noStorageRecorder.Code)
+			t.Errorf("no-storage GET %s = %d, want 503", target, noStorageRecorder.Code)
 		}
 	}
 }
