@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	atifv2 "github.com/gke-labs/eval-runner/proto/atif/v2"
 )
@@ -253,4 +254,111 @@ func addEvalTokens(destination *EvalTokens, source *EvalTokens) *EvalTokens {
 	destination.CacheRead += source.CacheRead
 	destination.CacheWrite += source.CacheWrite
 	return destination
+}
+
+// WriteATIFTrajectories serializes a consolidated ATIF v2.0 trajectory document
+// to NDJSON (.atif.jsonl): line 1 meta header followed by each trajectory and
+// its ordered step records.
+func WriteATIFTrajectories(writer io.Writer, document *ATIFDocument) error {
+	if writer == nil {
+		return fmt.Errorf("ATIF writer is nil")
+	}
+	if document == nil {
+		return fmt.Errorf("ATIF document is nil")
+	}
+
+	meta := proto.CloneOf(document.Meta)
+	if meta == nil {
+		meta = &atifv2.DocumentMeta{}
+	}
+	if meta.SchemaVersion == "" {
+		meta.SchemaVersion = ATIFSchemaVersionV2
+	}
+	if meta.DocumentType == "" {
+		meta.DocumentType = ATIFDocumentTypeTrajectories
+	}
+
+	metaRecord := &atifv2.AtifRecord{Type: "meta", Record: &atifv2.AtifRecord_Meta{Meta: meta}}
+	if err := validateATIFMetaRecord(metaRecord); err != nil {
+		return fmt.Errorf("invalid ATIF meta record: %w", err)
+	}
+	if err := validateATIFTrajectoriesForWrite(document.Trajectories); err != nil {
+		return err
+	}
+
+	marshaler := protojson.MarshalOptions{UseProtoNames: true}
+	if err := writeATIFRecord(writer, marshaler, metaRecord); err != nil {
+		return err
+	}
+
+	for _, trajectory := range document.Trajectories {
+		metadata := trajectory.Metadata
+		if metadata == nil {
+			metadata = &atifv2.Trajectory{}
+		}
+		trajectoryID := trajectory.TrajectoryID
+		var sessionID *string
+		if strings.TrimSpace(trajectory.SessionID) != "" {
+			value := trajectory.SessionID
+			sessionID = &value
+		}
+
+		if err := writeATIFRecord(writer, marshaler, &atifv2.AtifRecord{
+			Type:         "trajectory",
+			SessionId:    sessionID,
+			TrajectoryId: &trajectoryID,
+			Record:       &atifv2.AtifRecord_Trajectory{Trajectory: metadata},
+		}); err != nil {
+			return err
+		}
+		for _, step := range trajectory.Steps {
+			if err := writeATIFRecord(writer, marshaler, &atifv2.AtifRecord{
+				Type:         "step",
+				SessionId:    sessionID,
+				TrajectoryId: &trajectoryID,
+				Record:       &atifv2.AtifRecord_Step{Step: step},
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateATIFTrajectoriesForWrite(trajectories []*ATIFTrajectory) error {
+	seenTrajectories := make(map[string]struct{}, len(trajectories))
+	for i, trajectory := range trajectories {
+		if trajectory == nil {
+			return fmt.Errorf("trajectory at index %d is nil", i)
+		}
+		trajectoryID := trajectory.TrajectoryID
+		if strings.TrimSpace(trajectoryID) == "" {
+			return fmt.Errorf("trajectory at index %d missing trajectory_id", i)
+		}
+		if _, exists := seenTrajectories[trajectoryID]; exists {
+			return fmt.Errorf("duplicate ATIF trajectory_id %q", trajectoryID)
+		}
+		seenTrajectories[trajectoryID] = struct{}{}
+
+		for j, step := range trajectory.Steps {
+			if step == nil {
+				return fmt.Errorf("trajectory %q step at index %d is nil", trajectoryID, j)
+			}
+		}
+	}
+	return nil
+}
+
+func writeATIFRecord(writer io.Writer, marshaler protojson.MarshalOptions, record *atifv2.AtifRecord) error {
+	data, err := marshaler.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("marshaling ATIF %q record: %w", record.Type, err)
+	}
+	if len(data) > ATIFMaxLineBytes {
+		return fmt.Errorf("ATIF %q record exceeds %d byte limit", record.Type, ATIFMaxLineBytes)
+	}
+	if _, err := writer.Write(append(data, '\n')); err != nil {
+		return fmt.Errorf("writing ATIF %q record: %w", record.Type, err)
+	}
+	return nil
 }

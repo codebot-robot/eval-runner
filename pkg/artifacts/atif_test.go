@@ -15,11 +15,14 @@
 package artifacts
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/testing/protocmp"
 
 	atifv2 "github.com/gke-labs/eval-runner/proto/atif/v2"
 )
@@ -162,6 +165,115 @@ func TestParseATIFTrajectories_Errors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), testCase.wantErr) {
 				t.Errorf("error = %q, want substring %q", err.Error(), testCase.wantErr)
+			}
+		})
+	}
+}
+
+func TestWriteATIFTrajectories_RoundTrip(t *testing.T) {
+	original := &ATIFDocument{
+		Trajectories: []*ATIFTrajectory{
+			{
+				SessionID:    "sess-1",
+				TrajectoryID: "traj-root",
+				Metadata: &atifv2.Trajectory{
+					Agent:        &atifv2.AgentMetadata{Name: "main-agent"},
+					Status:       "completed",
+					FinalMetrics: &atifv2.FinalMetrics{TotalInputTokens: proto.Int64(1200), TotalOutputTokens: proto.Int64(80)},
+				},
+				Steps: []*atifv2.Step{
+					{StepId: proto.Int32(1), Source: "user", Content: []*atifv2.ContentPart{{Type: "text", Payload: &atifv2.ContentPart_Text{Text: "Run tests"}}}},
+					{
+						StepId: proto.Int32(2),
+						Source: "agent",
+						Content: []*atifv2.ContentPart{
+							{Type: "reasoning", Payload: &atifv2.ContentPart_Reasoning{Reasoning: &atifv2.ReasoningContent{Text: "Check test suite"}}},
+							{Type: "text", Payload: &atifv2.ContentPart_Text{Text: "All tests pass."}},
+						},
+						Actions: []*atifv2.Action{{
+							ActionId:  "a1",
+							Type:      "tool",
+							Name:      "bash",
+							Canonical: &atifv2.CanonicalAction{Type: "shell_command", Action: &atifv2.CanonicalAction_ShellCommand{ShellCommand: &atifv2.CanonicalShellCommand{Command: "go test ./...", ExitCode: proto.Int32(0)}}},
+							Output:    []*atifv2.ContentPart{{Type: "text", Payload: &atifv2.ContentPart_Text{Text: "ok"}}},
+						}},
+					},
+				},
+			},
+			{
+				SessionID:    "sess-1",
+				TrajectoryID: "traj-sub",
+				Metadata:     &atifv2.Trajectory{ParentTrajectoryId: "traj-root", ParentReason: "subagent", Agent: &atifv2.AgentMetadata{Name: "helper-agent"}},
+				Steps: []*atifv2.Step{{
+					StepId:  proto.Int32(1),
+					Source:  "agent",
+					Content: []*atifv2.ContentPart{{Type: "text", Payload: &atifv2.ContentPart_Text{Text: "Subagent verified."}}},
+					Metrics: &atifv2.StepMetrics{InputTokens: proto.Int64(300), OutputTokens: proto.Int64(20)},
+				}},
+			},
+		},
+	}
+
+	var buffer bytes.Buffer
+	if err := WriteATIFTrajectories(&buffer, original); err != nil {
+		t.Fatalf("WriteATIFTrajectories failed: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(buffer.String(), "\n"), "\n")
+	if len(lines) != 6 || !strings.Contains(lines[0], `"schema_version"`) || !strings.Contains(lines[0], `"document_type"`) {
+		t.Fatalf("unexpected NDJSON output (%d lines), line 1 = %s", len(lines), lines[0])
+	}
+
+	parsed, err := ParseATIFTrajectories(bytes.NewReader(buffer.Bytes()))
+	if err != nil {
+		t.Fatalf("ParseATIFTrajectories round-trip failed: %v", err)
+	}
+	wantMeta := &atifv2.DocumentMeta{SchemaVersion: ATIFSchemaVersionV2, DocumentType: ATIFDocumentTypeTrajectories}
+	if diff := cmp.Diff(wantMeta, parsed.Meta, protocmp.Transform()); diff != "" {
+		t.Errorf("meta mismatch (-want +got): %s", diff)
+	}
+	if diff := cmp.Diff(&EvalTokens{Input: 1500, Output: 100, Total: 1600}, parsed.Tokens); diff != "" {
+		t.Errorf("document.Tokens mismatch (-want +got): %s", diff)
+	}
+	if len(parsed.Trajectories) != len(original.Trajectories) {
+		t.Fatalf("len(Trajectories) = %d, want %d", len(parsed.Trajectories), len(original.Trajectories))
+	}
+	for i, wantTrajectory := range original.Trajectories {
+		gotTrajectory := parsed.Trajectories[i]
+		if gotTrajectory.SessionID != wantTrajectory.SessionID || gotTrajectory.TrajectoryID != wantTrajectory.TrajectoryID {
+			t.Errorf("trajectory[%d] ids = (%q,%q), want (%q,%q)", i, gotTrajectory.SessionID, gotTrajectory.TrajectoryID, wantTrajectory.SessionID, wantTrajectory.TrajectoryID)
+		}
+		if diff := cmp.Diff(wantTrajectory.Metadata, gotTrajectory.Metadata, protocmp.Transform()); diff != "" {
+			t.Errorf("trajectory[%d] metadata mismatch (-want +got): %s", i, diff)
+		}
+		if diff := cmp.Diff(wantTrajectory.Steps, gotTrajectory.Steps, protocmp.Transform()); diff != "" {
+			t.Errorf("trajectory[%d] steps mismatch (-want +got): %s", i, diff)
+		}
+	}
+}
+
+func TestWriteATIFTrajectories_Errors(t *testing.T) {
+	testCases := []struct {
+		name     string
+		document *ATIFDocument
+		wantErr  string
+	}{
+		{"nil document", nil, "ATIF document is nil"},
+		{"wrong schema_version", &ATIFDocument{Meta: &atifv2.DocumentMeta{SchemaVersion: "ATIF-v1.0"}}, "unsupported ATIF schema_version"},
+		{"wrong document_type", &ATIFDocument{Meta: &atifv2.DocumentMeta{DocumentType: "events"}}, "unsupported ATIF document_type"},
+		{"nil trajectory", &ATIFDocument{Trajectories: []*ATIFTrajectory{{TrajectoryID: "t1"}, nil}}, "trajectory at index 1 is nil"},
+		{"missing trajectory_id", &ATIFDocument{Trajectories: []*ATIFTrajectory{{}}}, "missing trajectory_id"},
+		{"duplicate trajectory_id", &ATIFDocument{Trajectories: []*ATIFTrajectory{{TrajectoryID: "t1"}, {TrajectoryID: "t1"}}}, `duplicate ATIF trajectory_id "t1"`},
+		{"nil step", &ATIFDocument{Trajectories: []*ATIFTrajectory{{TrajectoryID: "t1", Steps: []*atifv2.Step{nil}}}}, "step at index 0 is nil"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var buffer bytes.Buffer
+			err := WriteATIFTrajectories(&buffer, testCase.document)
+			if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
+				t.Errorf("error = %v, want substring %q", err, testCase.wantErr)
+			}
+			if buffer.Len() != 0 {
+				t.Errorf("wrote %d bytes on validation error, want 0: %q", buffer.Len(), buffer.String())
 			}
 		})
 	}
