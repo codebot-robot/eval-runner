@@ -555,6 +555,10 @@ spec:
                       description: ExecutionID is the identifier of an in-flight asynchronous
                         command running in the eval sandbox.
                       type: string
+                    expectedFail:
+                      description: 'ExpectedFail records whether this eval was declared
+                        with expectedFail: true in the manifest.'
+                      type: boolean
                     failureAttempts:
                       description: |-
                         FailureAttempts records the number of attempts that failed due to infrastructure issues.
