@@ -16,6 +16,9 @@ package registryportal
 
 import (
 	"context"
+	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -30,6 +33,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+func assertRestrictedContainerSecurityContext(t *testing.T, containerName string, securityContext *corev1.SecurityContext) {
+	t.Helper()
+	if securityContext == nil ||
+		securityContext.AllowPrivilegeEscalation == nil || *securityContext.AllowPrivilegeEscalation ||
+		securityContext.ReadOnlyRootFilesystem == nil || !*securityContext.ReadOnlyRootFilesystem ||
+		securityContext.RunAsNonRoot == nil || !*securityContext.RunAsNonRoot ||
+		securityContext.Capabilities == nil || !slices.Contains(securityContext.Capabilities.Drop, corev1.Capability("ALL")) ||
+		securityContext.SeccompProfile == nil || securityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("%s container securityContext does not meet restricted PSA requirements: %+v", containerName, securityContext)
+	}
+}
 
 func TestReconcileRepoRegistry_CreatesAndChecksReadiness(t *testing.T) {
 	scheme := runtime.NewScheme()
@@ -64,15 +79,33 @@ func TestReconcileRepoRegistry_CreatesAndChecksReadiness(t *testing.T) {
 	if err := kubeClient.Get(ctx, key, &deployment); err != nil {
 		t.Fatalf("expected Deployment %s: %v", key, err)
 	}
+	if deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		t.Errorf("expected Recreate deployment strategy, got %q", deployment.Spec.Strategy.Type)
+	}
+	if len(deployment.Spec.Template.Spec.InitContainers) != 1 {
+		t.Fatalf("expected single garbage-collect initContainer, got %+v", deployment.Spec.Template.Spec.InitContainers)
+	}
+	initContainer := deployment.Spec.Template.Spec.InitContainers[0]
+	if initContainer.Image != DefaultRegistryImage {
+		t.Errorf("garbage-collect initContainer image = %q, want %q", initContainer.Image, DefaultRegistryImage)
+	}
+	assertRestrictedContainerSecurityContext(t, initContainer.Name, initContainer.SecurityContext)
+	wantMounts := []corev1.VolumeMount{
+		{Name: "registry-data", MountPath: "/var/lib/registry"},
+		{Name: "tmp", MountPath: "/tmp"},
+	}
+	if !reflect.DeepEqual(initContainer.VolumeMounts, wantMounts) {
+		t.Errorf("garbage-collect initContainer volumeMounts = %+v, want %+v", initContainer.VolumeMounts, wantMounts)
+	}
+	if len(initContainer.Command) != 3 ||
+		!strings.Contains(initContainer.Command[2], registryRepositoriesPath) ||
+		!strings.Contains(initContainer.Command[2], "registry garbage-collect --delete-untagged "+registryConfigPath) {
+		t.Errorf("unexpected garbage-collect initContainer command: %+v", initContainer.Command)
+	}
 	if len(deployment.Spec.Template.Spec.Containers) != 1 || deployment.Spec.Template.Spec.Containers[0].Image != DefaultRegistryImage {
 		t.Errorf("expected single %s container, got %+v", DefaultRegistryImage, deployment.Spec.Template.Spec.Containers)
 	}
-	securityContext := deployment.Spec.Template.Spec.Containers[0].SecurityContext
-	if securityContext == nil || securityContext.AllowPrivilegeEscalation == nil || *securityContext.AllowPrivilegeEscalation ||
-		securityContext.ReadOnlyRootFilesystem == nil || !*securityContext.ReadOnlyRootFilesystem ||
-		securityContext.RunAsNonRoot == nil || !*securityContext.RunAsNonRoot {
-		t.Errorf("registry container securityContext does not meet restricted PSA requirements: %+v", securityContext)
-	}
+	assertRestrictedContainerSecurityContext(t, deployment.Spec.Template.Spec.Containers[0].Name, deployment.Spec.Template.Spec.Containers[0].SecurityContext)
 
 	var service corev1.Service
 	if err := kubeClient.Get(ctx, key, &service); err != nil {
