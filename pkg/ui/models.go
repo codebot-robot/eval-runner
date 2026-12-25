@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -520,6 +521,23 @@ type RunEvalRow struct {
 // LogURL returns a browsable web URL for the eval's LogPath if it is a gs:// or http(s):// URI.
 func (r RunEvalRow) LogURL() string {
 	return FormatLogURL(r.LogPath)
+}
+
+// FormatLogLabel returns a concise human-readable filename label for a storage path or URI,
+// falling back to the trimmed input when no filename segment is present.
+func FormatLogLabel(logPath string) string {
+	original := strings.TrimSpace(logPath)
+	if original == "" {
+		return ""
+	}
+	cleaned := strings.TrimRight(original, "/\\")
+	if cleaned == "" || strings.HasSuffix(cleaned, ":") {
+		return original
+	}
+	if lastSeparator := strings.LastIndexAny(cleaned, "/\\"); lastSeparator >= 0 {
+		return cleaned[lastSeparator+1:]
+	}
+	return cleaned
 }
 
 // ArtifactsURL returns a browsable web URL for the run's ArtifactsPrefix if it is a gs:// or http(s):// URI.
@@ -3582,6 +3600,7 @@ func ShortCommit(c string) string {
 type EvalSampleRow struct {
 	ID            string
 	EscapedID     string
+	AnchorID      string
 	Score         string
 	Status        string // "pass", "fail", "error", "unknown"
 	StatusClass   string // "good", "bad", "neutral"
@@ -3600,6 +3619,53 @@ type EvalSampleRow struct {
 	Link               string
 }
 
+// RowAnchorID returns a deterministic HTML id fragment for this sample row.
+func (r EvalSampleRow) RowAnchorID() string {
+	if r.AnchorID != "" {
+		return r.AnchorID
+	}
+	return FormatSampleAnchorID(r.ID)
+}
+
+// FormatSampleAnchorID returns a deterministic, URL-fragment-safe HTML id for a sample ID.
+func FormatSampleAnchorID(sampleID string) string {
+	var builder strings.Builder
+	lastDash := false
+	for _, char := range strings.TrimSpace(sampleID) {
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9') || char == '-' || char == '_' || char == '.' {
+			builder.WriteRune(char)
+			lastDash = false
+		} else if !lastDash && builder.Len() > 0 {
+			builder.WriteByte('-')
+			lastDash = true
+		}
+	}
+	slug := strings.Trim(builder.String(), "-")
+	if slug == "" {
+		return "sample"
+	}
+	if strings.HasPrefix(slug, "sample-") {
+		return slug
+	}
+	return "sample-" + slug
+}
+
+func assignSampleAnchorID(sampleID string, rowNumber int, used map[string]struct{}) string {
+	baseAnchor := FormatSampleAnchorID(sampleID)
+	if strings.TrimSpace(sampleID) == "" {
+		baseAnchor = fmt.Sprintf("sample-%d", rowNumber)
+	}
+	anchorID := baseAnchor
+	for suffix := 2; ; suffix++ {
+		if _, exists := used[anchorID]; !exists {
+			break
+		}
+		anchorID = fmt.Sprintf("%s-%d", baseAnchor, suffix)
+	}
+	used[anchorID] = struct{}{}
+	return anchorID
+}
+
 // sampleNotePreviewRunes caps the pass rule and grader reason shown per row on the eval
 // samples list; tooltips are capped by maxSampleTooltipBytes and the full text (capped
 // by maxTranscriptFieldBytes) is on the transcript page.
@@ -3611,6 +3677,22 @@ type EvalArtifactRow struct {
 	SizeBytes int64
 	SizeText  string
 	Link      string
+}
+
+// CanPreview reports whether this artifact has a live endpoint and a text-friendly filename
+// suitable for inline previewing in the browser.
+func (r EvalArtifactRow) CanPreview() bool {
+	return r.Link != "" && IsPreviewableArtifact(r.Name)
+}
+
+// IsPreviewableArtifact reports whether an artifact filename has a plain-text log or
+// structured text extension suitable for inline browser previews.
+func IsPreviewableArtifact(name string) bool {
+	switch strings.ToLower(path.Ext(strings.TrimSpace(name))) {
+	case ".log", ".txt", ".out", ".err", ".json", ".jsonl", ".yaml", ".yml", ".md", ".csv", ".tsv":
+		return true
+	}
+	return false
 }
 
 // EvalSamplesListView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples.
@@ -3655,6 +3737,16 @@ type EvalSamplesListView struct {
 	LoadErrorMessage string
 	ArtifactFooter   string
 	Version          string
+}
+
+// HasPreviewableArtifacts reports whether any artifact row supports inline preview.
+func (v EvalSamplesListView) HasPreviewableArtifacts() bool {
+	for _, artifact := range v.Artifacts {
+		if artifact.CanPreview() {
+			return true
+		}
+	}
+	return false
 }
 
 const (

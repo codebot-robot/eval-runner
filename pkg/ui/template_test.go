@@ -4158,3 +4158,55 @@ func TestTaskSamplesAndSampleDetail_ErrorDisplay(t *testing.T) {
 		}
 	}
 }
+
+func TestLogLabelsSampleAnchorsAndPreviewability(t *testing.T) {
+	for _, testCase := range []struct{ input, want string }{
+		{"gs://eval-bucket/runs/abc/eval/results.json", "results.json"},
+		{"/tmp/sink/runs/abc/eval/inspect.json", "inspect.json"},
+		{"gs://eval-bucket/runs/abc/eval/", "eval"},
+		{"gs://bucket/", "bucket"},
+		{"gs://", "gs://"},
+		{"/", "/"},
+		{"///", "///"},
+		{"results.json", "results.json"},
+		{"   ", ""},
+	} {
+		if got := FormatLogLabel(testCase.input); got != testCase.want {
+			t.Errorf("FormatLogLabel(%q) = %q, want %q", testCase.input, got, testCase.want)
+		}
+	}
+
+	if got := FormatSampleAnchorID("  "); got != "sample" {
+		t.Errorf("FormatSampleAnchorID(blank) = %q, want %q", got, "sample")
+	}
+	used := make(map[string]struct{})
+	for _, testCase := range []struct {
+		sampleID  string
+		rowNumber int
+		want      string
+	}{
+		{"sample-017", 1, "sample-017"},
+		{"42", 2, "sample-42"},
+		{"triage/case 1", 3, "sample-triage-case-1"},
+		{"case/1", 4, "sample-case-1"},
+		{"case-1", 5, "sample-case-1-2"},
+		{"case-1-2", 6, "sample-case-1-2-2"},
+		{"", 7, "sample-7"},
+		{"7", 8, "sample-7-2"},
+	} {
+		if got := assignSampleAnchorID(testCase.sampleID, testCase.rowNumber, used); got != testCase.want {
+			t.Errorf("assignSampleAnchorID(%q, %d) = %q, want %q", testCase.sampleID, testCase.rowNumber, got, testCase.want)
+		}
+	}
+
+	for _, previewable := range []string{"bench.log", "gateway-logs.txt", "litellm-logs.txt", "SUMMARY.JSON", "trace.jsonl"} {
+		if !IsPreviewableArtifact(previewable) {
+			t.Errorf("IsPreviewableArtifact(%q) = false, want true", previewable)
+		}
+	}
+	for _, nonPreviewable := range []string{"archive.tar.gz", "plot.png", "dump.bin", "noext", ""} {
+		if IsPreviewableArtifact(nonPreviewable) {
+			t.Errorf("IsPreviewableArtifact(%q) = true, want false", nonPreviewable)
+		}
+	}
+}
