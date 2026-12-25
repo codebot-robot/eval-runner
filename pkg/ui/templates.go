@@ -1190,6 +1190,9 @@ const repoOverviewTemplate = `
             <span class="filter-chip-meta">({{ .Count }}{{ if .HasScore }} · {{ .ScorePercent }}{{ end }})</span>
           </a>
           {{- end }}
+          {{- if .EvalSetCompareLink }}
+          <a href="{{ .EvalSetCompareLink }}" class="filter-chip" style="border-style:dashed">Compare evalSets →</a>
+          {{- end }}
         </div>
         {{- end }}
 
@@ -3110,6 +3113,7 @@ var (
 	tmplSeriesDetail     = parseTemplate("series_detail", seriesDetailTemplate)
 	tmplRepoIndex        = parseTemplate("repo_index", repoIndexTemplate)
 	tmplRepoOverview     = parseTemplate("repo_overview", repoOverviewTemplate)
+	tmplEvalSetCompare   = parseTemplate("evalset_compare", evalSetCompareTemplate)
 	tmplRepoSuiteDetail  = parseTemplate("repo_suite_detail", repoSuiteDetailTemplate)
 	tmplRepoEvalDetail   = parseTemplate("repo_eval_detail", repoEvalDetailTemplate)
 
@@ -3639,6 +3643,88 @@ func RenderRepoIndex(w io.Writer, view RepoIndexView) error {
 func RenderRepoOverview(w io.Writer, view RepoOverviewView) error {
 	return tmplRepoOverview.Execute(w, view)
 }
+
+// RenderEvalSetCompare renders the side-by-side evalSet comparison template to the given writer.
+func RenderEvalSetCompare(w io.Writer, view EvalSetCompareView) error {
+	return tmplEvalSetCompare.Execute(w, view)
+}
+
+const evalSetCompareTemplate = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .Repo.Name }} · Compare EvalSets · eval-runner</title>
+  <style>` + baseCSS + `</style>
+</head>
+<body>
+  {{ template "repo_header" . }}
+  <main class="container">
+    <div class="card">
+      <div class="card-header">
+        <h1 class="card-title">EvalSet Comparison <span class="chip neutral mono">{{ .Branch }}</span>{{ if .Model }} <span class="chip neutral mono">{{ .Model }}</span>{{ end }}</h1>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          {{- if and .LeftEvalSet .RightEvalSet }}
+          <a href="{{ .SwapLink }}" class="filter-chip">Swap</a>
+          <a href="{{ .MarkdownLink }}" class="filter-chip">Markdown</a>
+          <a href="{{ .JSONLink }}" class="filter-chip">JSON</a>
+          {{- end }}
+          <a href="{{ .OverviewLink }}" class="filter-chip">← Overview</a>
+        </div>
+      </div>
+      <div class="card-body">
+        {{- if ge (len .AvailableEvalSets) 2 }}
+        <form method="GET" action="{{ repoLink .Repo "/evalsets/compare" "" }}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+          {{- if .LinkNamespace }}<input type="hidden" name="namespace" value="{{ .LinkNamespace }}">{{- end }}
+          {{- if .ExplicitBranch }}<input type="hidden" name="branch" value="{{ .ExplicitBranch }}">{{- end }}
+          {{- if .Model }}<input type="hidden" name="model" value="{{ .Model }}">{{- end }}
+          <label class="filter-label" for="evalset-left">Left</label>
+          <select id="evalset-left" name="left" class="mono" style="padding:5px 8px;border:1px solid var(--line);border-radius:6px">{{- range .AvailableEvalSets }}<option value="{{ . }}"{{ if eq . $.LeftEvalSet }} selected{{ end }}>{{ . }}</option>{{- end }}</select>
+          <span class="cmp-meta">vs</span>
+          <label class="filter-label" for="evalset-right">Right</label>
+          <select id="evalset-right" name="right" class="mono" style="padding:5px 8px;border:1px solid var(--line);border-radius:6px">{{- range .AvailableEvalSets }}<option value="{{ . }}"{{ if eq . $.RightEvalSet }} selected{{ end }}>{{ . }}</option>{{- end }}</select>
+          <button type="submit" class="filter-chip active" style="cursor:pointer">Compare</button>
+        </form>
+        {{- end }}
+        <div class="meta-grid">
+          <div class="meta-tile"><div class="label">Shared Evals</div><div class="value num">{{ .Summary.SharedCount }}</div><div class="cmp-meta">{{ .Summary.LeftOnlyCount }} left-only · {{ .Summary.RightOnlyCount }} right-only</div></div>
+          <div class="meta-tile"><div class="label">Mean Pass Rate</div><div class="value num">{{ .Summary.LeftMeanRateStr }} → {{ .Summary.RightMeanRateStr }} <span class="{{ .Summary.MeanRateDelta.Class }}" title="{{ .Summary.MeanRateDelta.Title }}">{{ .Summary.MeanRateDelta.Text }}</span></div><div class="cmp-meta">{{ .Summary.ScoredSharedCount }} shared scored evals</div></div>
+          <div class="meta-tile"><div class="label">Parity / Deltas</div><div class="value num">{{ .Summary.ParityCount }} parity · {{ .Summary.RightHigherCount }} right higher · {{ .Summary.LeftHigherCount }} left higher</div></div>
+          <div class="meta-tile"><div class="label">Latency &amp; Cost Δ</div><div class="value num"><span class="{{ .Summary.LatencyDelta.Class }}" title="{{ .Summary.LatencyDelta.Title }}">Lat {{ .Summary.LatencyDelta.Text }}</span> · <span class="{{ .Summary.CostDelta.Class }}" title="{{ .Summary.CostDelta.Title }}">Cost {{ .Summary.CostDelta.Text }}</span></div></div>
+        </div>
+        {{- if .Shared }}
+        <div style="overflow-x:auto">
+          <table class="ci">
+            <thead><tr><th>Eval</th><th class="mono">{{ .LeftEvalSet }}</th><th class="mono">{{ .RightEvalSet }}</th><th>Delta</th><th>Latency</th><th>Cost</th></tr></thead>
+            <tbody>
+              {{- range .Shared }}
+              <tr>
+                <td><div class="mono" style="font-weight:600">{{ .Name }}</div>{{- if ne .Left.ID .Right.ID }}<div class="cmp-meta mono"><a href="{{ .Left.EvalLink }}">{{ .Left.ID }}</a> ↔ <a href="{{ .Right.EvalLink }}">{{ .Right.ID }}</a></div>{{- end }}</td>
+                <td class="num"><a href="{{ .Left.EvalLink }}" class="chip {{ .Left.ScoreClass }}">{{ .Left.ScoreStr }}</a>{{- if .Left.Samples }} <span class="cmp-meta">(n={{ .Left.Samples }})</span>{{- end }}</td>
+                <td class="num"><a href="{{ .Right.EvalLink }}" class="chip {{ .Right.ScoreClass }}">{{ .Right.ScoreStr }}</a>{{- if .Right.Samples }} <span class="cmp-meta">(n={{ .Right.Samples }})</span>{{- end }}</td>
+                <td class="num {{ .RateDelta.Class }}" title="{{ .RateDelta.Title }}">{{ .RateDelta.Text }}</td>
+                <td class="num">{{ .Left.DurationStr }} → {{ .Right.DurationStr }}{{- if and .LatencyDelta.Text (ne .LatencyDelta.Text "—") }} <span class="{{ .LatencyDelta.Class }}" title="{{ .LatencyDelta.Title }}">({{ .LatencyDelta.Text }})</span>{{- end }}</td>
+                <td class="num">{{ .Left.CostStr }} → {{ .Right.CostStr }}{{- if and .CostDelta.Text (ne .CostDelta.Text "—") }} <span class="{{ .CostDelta.Class }}" title="{{ .CostDelta.Title }}">({{ .CostDelta.Text }})</span>{{- end }}</td>
+              </tr>
+              {{- end }}
+            </tbody>
+          </table>
+        </div>
+        {{- else }}
+        <div class="empty-state">No shared evals found{{ if and .LeftEvalSet .RightEvalSet }} between <span class="mono">{{ .LeftEvalSet }}</span> and <span class="mono">{{ .RightEvalSet }}</span>{{ end }} on branch <span class="mono">{{ .Branch }}</span>.</div>
+        {{- end }}
+        {{- if or .LeftOnly .RightOnly }}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:20px">
+          {{- if .LeftOnly }}<div><div class="filter-label">Only in <span class="mono">{{ .LeftEvalSet }}</span> ({{ len .LeftOnly }})</div>{{- range .LeftOnly }}<div style="display:flex;justify-content:space-between;gap:12px;margin-top:6px;font-size:13px"><a href="{{ .EvalLink }}" class="mono">{{ .ID }}</a><span class="num">{{ .ScoreStr }}</span></div>{{- end }}</div>{{- end }}
+          {{- if .RightOnly }}<div><div class="filter-label">Only in <span class="mono">{{ .RightEvalSet }}</span> ({{ len .RightOnly }})</div>{{- range .RightOnly }}<div style="display:flex;justify-content:space-between;gap:12px;margin-top:6px;font-size:13px"><a href="{{ .EvalLink }}" class="mono">{{ .ID }}</a><span class="num">{{ .ScoreStr }}</span></div>{{- end }}</div>{{- end }}
+        </div>
+        {{- end }}
+      </div>
+      {{- if .Version }}<div class="card-footer"><span>eval-runner {{ .Version }}</span></div>{{- end }}
+    </div>
+  </main>
+</body>
+</html>`
 
 // RenderRepoSuiteDetail renders the eval suite detail template to the given writer.
 func RenderRepoSuiteDetail(w io.Writer, view RepoSuiteDetailView) error {

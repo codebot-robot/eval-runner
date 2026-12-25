@@ -351,6 +351,8 @@ type RepoOverviewView struct {
 	ResetFiltersLink string
 	ShowingCount     int
 
+	EvalSetCompareLink string
+
 	// Eval rows
 	HasEvalCost bool
 	Evals       []RepoOverviewEvalRow
