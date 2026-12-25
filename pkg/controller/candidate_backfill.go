@@ -46,7 +46,7 @@ func (r *ComparisonReconciler) reconcileCandidateOnlyBackfill(
 	if r.ArtifactSink == nil || comparison == nil || !comparison.DeletionTimestamp.IsZero() || comparison.Spec.PullRequest == nil {
 		return nil
 	}
-	if state := strings.ToLower(strings.TrimSpace(comparison.Labels[consumer.LabelPRState])); state == consumer.StateClosed || state == consumer.StateMerged {
+	if _, inactive := closedOrMergedPullRequestState(comparison); inactive {
 		return nil
 	}
 	for _, target := range []struct {
