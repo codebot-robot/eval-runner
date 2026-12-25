@@ -1219,7 +1219,7 @@ func TestServerSampleTranscript_ATIFTrajectory(t *testing.T) {
 		artifactHref := "/github.com/gke-labs/eval-runner/runs/atif-run/evals/" + url.PathEscape("harbor/fix_auth") + "/artifacts/trajectory.atif.jsonl"
 		for _, want := range []string{
 			"Fix the failing auth test.", `<span class="k">reasoning</span>`, "Inspecting failing package first.",
-			`shell_command(command=&#34;go test ./auth&#34;)`, "ok github.com/example/auth",
+			`bash(command=&#34;go test ./auth&#34;)`, "ok github.com/example/auth",
 			"Updated auth check and verified tests pass.", "Logs &amp; Artifacts", `href="` + artifactHref + `"`,
 		} {
 			if !strings.Contains(body, want) {
