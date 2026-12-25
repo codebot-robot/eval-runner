@@ -16,11 +16,13 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
@@ -1747,8 +1749,9 @@ func TestRepoEvalDetail_JSONEndpoint(t *testing.T) {
 
 	runs := []client.Object{
 		makeRun("base-1111111", "1111111aaaaaaaaa", "gemini-2.5-pro", map[string]string{consumer.LabelBranch: "main"}, t1Start.Time, []v1alpha1.EvalStatus{
-			{ID: "docs/readme", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 2, SuccessRate: &rateHalf, StartedAt: &t1Start, FinishedAt: &t1Finish, CostUSD: &costBase},
+			{ID: "docs/readme", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 2, ErrorSamples: 1, ErrorSummary: "sandbox OOM", SuccessRate: &rateHalf, StartedAt: &t1Start, FinishedAt: &t1Finish, CostUSD: &costBase},
 			{ID: "configs/schema.json", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 2, SuccessRate: &ratePass},
+			{ID: "docs/notes.md", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 2, SuccessRate: &ratePass},
 		}),
 		makeRun("base-2222222-pro", "2222222bbbbbbbbb", "gemini-2.5-pro", map[string]string{consumer.LabelBranch: "main"}, t2Start.Time, []v1alpha1.EvalStatus{
 			{ID: "docs/readme", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 3, SuccessRate: &rateThreeQuarters, StartedAt: &t2Start, FinishedAt: &t2Finish, CostUSD: &costBase},
@@ -1771,13 +1774,16 @@ func TestRepoEvalDetail_JSONEndpoint(t *testing.T) {
 		return rec
 	}
 
-	// HTML advertises alternate link and subtle header JSON link preserving query parameters.
+	// HTML advertises alternate links and subtle header Markdown/JSON links preserving query parameters.
 	htmlResp := get("/github.com/gke-labs/eval-runner/eval/docs/readme?branch=release&model=gemini-2.5-pro")
 	wantJSONHref := "/github.com/gke-labs/eval-runner/eval/docs/readme.json?branch=release&amp;model=gemini-2.5-pro"
+	wantMarkdownHref := "/github.com/gke-labs/eval-runner/eval/docs/readme.md?branch=release&amp;model=gemini-2.5-pro"
 	if htmlResp.Code != http.StatusOK ||
 		!strings.Contains(htmlResp.Body.String(), `<link rel="alternate" type="application/json" href="`+wantJSONHref+`">`) ||
-		!strings.Contains(htmlResp.Body.String(), `href="`+wantJSONHref+`" style="font-size:13px;color:var(--muted)">JSON</a>`) {
-		t.Fatalf("HTML response (status=%d) missing expected JSON links for %q", htmlResp.Code, wantJSONHref)
+		!strings.Contains(htmlResp.Body.String(), `href="`+wantJSONHref+`" style="font-size:13px;color:var(--muted)">JSON</a>`) ||
+		!strings.Contains(htmlResp.Body.String(), `<link rel="alternate" type="text/markdown" href="`+wantMarkdownHref+`">`) ||
+		!strings.Contains(htmlResp.Body.String(), `href="`+wantMarkdownHref+`" style="font-size:13px;color:var(--muted)">Markdown</a>`) {
+		t.Fatalf("HTML response (status=%d) missing expected JSON/Markdown links", htmlResp.Code)
 	}
 
 	// Unfiltered multi-model .json returns model breakdown, commit history, and PR runs without HTML/SVG fields.
@@ -1791,7 +1797,7 @@ func TestRepoEvalDetail_JSONEndpoint(t *testing.T) {
 		json.Unmarshal(multiResp.Body.Bytes(), &multiView) != nil {
 		t.Fatalf("multi-model JSON failed: status=%d ct=%q body=%s", multiResp.Code, multiResp.Header().Get("Content-Type"), rawJSON)
 	}
-	for _, forbidden := range []string{`"ActiveTab"`, `"SVG"`, `"ModelFilters"`, `"ModelLegend"`, `"ScoreClass"`, `"ScorePercent"`, `"OverviewLink"`, `"EvalsLink"`, `"JSONLink"`, `"StatusClass"`, `"ActionLabel"`, `"CostTooltip"`, `"FilterLink"`} {
+	for _, forbidden := range []string{`"ActiveTab"`, `"SVG"`, `"ModelFilters"`, `"ModelLegend"`, `"ScoreClass"`, `"ScorePercent"`, `"OverviewLink"`, `"EvalsLink"`, `"JSONLink"`, `"MarkdownLink"`, `"StatusClass"`, `"ActionLabel"`, `"CostTooltip"`, `"FilterLink"`} {
 		if strings.Contains(rawJSON, forbidden) {
 			t.Errorf("presentation field %s leaked into JSON: %s", forbidden, rawJSON)
 		}
@@ -1848,9 +1854,85 @@ func TestRepoEvalDetail_JSONEndpoint(t *testing.T) {
 		{"/github.com/gke-labs/eval-runner/eval/.json", http.StatusNotFound},
 		{"/github.com/gke-labs/eval-runner/eval/docs/readme.json/", http.StatusNotFound},
 		{"/github.com/gke-labs/eval-runner/eval/docs/readme.json?namespace=BAD_NS", http.StatusBadRequest},
+		{"/github.com/gke-labs/eval-runner/eval/missing/eval.md", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/eval/.md", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/eval/docs/readme.md/", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/eval/docs/readme.md?namespace=BAD_NS", http.StatusBadRequest},
 	} {
 		if got := get(check.path); got.Code != check.want {
 			t.Errorf("GET %s = %d, want %d", check.path, got.Code, check.want)
 		}
+	}
+
+	// Markdown endpoint (.md): multi-model, branch/model filters, PR runs, and literal .md eval IDs.
+	checkMarkdown := func(path string, wants ...string) string {
+		t.Helper()
+		resp := get(path)
+		if resp.Code != http.StatusOK || resp.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || resp.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("GET %s failed: status=%d contentType=%q", path, resp.Code, resp.Header().Get("Content-Type"))
+		}
+		body := resp.Body.String()
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET %s missing %q in:\n%s", path, want, body)
+			}
+		}
+		return body
+	}
+	checkMarkdown("/github.com/gke-labs/eval-runner/eval/docs/readme.md",
+		"# docs/readme", "- **Repository:** github.com/gke-labs/eval-runner", "- **EvalSet:** core",
+		"- **Branch:** main (`2222222`", "- **Model:** all (2 models)",
+		"[HTML](/github.com/gke-labs/eval-runner/eval/docs/readme) · [JSON](/github.com/gke-labs/eval-runner/eval/docs/readme.json)",
+		"## Models", "gemini-2.5-pro", "gemini-2.5-flash",
+		"## Recent Branch Executions", "1 err: sandbox OOM",
+		"## Recent Pull Request Runs", "[#42](/github.com/gke-labs/eval-runner/pulls/42)", "$0.12",
+	)
+	modelMarkdown := checkMarkdown("/github.com/gke-labs/eval-runner/eval/docs/readme.md?model=gemini-2.5-pro",
+		"- **Model:** gemini-2.5-pro", "- **Score:** **0.75** (95% CI ", "- **Cost:** $0.04 median · $0.08 total",
+		"[HTML](/github.com/gke-labs/eval-runner/eval/docs/readme?model=gemini-2.5-pro) · [JSON](/github.com/gke-labs/eval-runner/eval/docs/readme.json?model=gemini-2.5-pro)",
+	)
+	if strings.Contains(modelMarkdown, "## Models") || strings.Contains(modelMarkdown, "gemini-2.5-flash") {
+		t.Errorf("model-filtered markdown should omit multi-model breakdown:\n%s", modelMarkdown)
+	}
+	checkMarkdown("/github.com/gke-labs/eval-runner/eval/docs/readme.md?branch=release",
+		"- **EvalSet:** release-set", "- **Branch:** release (`3333333`", "- **Score:** **1.00**",
+	)
+	literalMarkdownHTML := get("/github.com/gke-labs/eval-runner/eval/docs/notes.md")
+	if literalMarkdownHTML.Code != http.StatusOK || !strings.HasPrefix(literalMarkdownHTML.Header().Get("Content-Type"), "text/html") ||
+		!strings.Contains(literalMarkdownHTML.Body.String(), `href="/github.com/gke-labs/eval-runner/eval/docs/notes.md.md"`) {
+		t.Fatalf("literal .md eval HTML failed: status=%d ct=%q", literalMarkdownHTML.Code, literalMarkdownHTML.Header().Get("Content-Type"))
+	}
+	checkMarkdown("/github.com/gke-labs/eval-runner/eval/docs/notes.md.md", "# docs/notes.md", "- **Score:** **1.00**")
+	checkMarkdown("/github.com/gke-labs/eval-runner/eval/configs/schema.json.md", "# configs/schema.json", "[JSON](/github.com/gke-labs/eval-runner/eval/configs/schema.json.json)")
+}
+
+func TestRenderRepoEvalDetailMarkdown(t *testing.T) {
+	executions := make([]RepoEvalExecutionRow, 35)
+	for index := range executions {
+		status := "Error"
+		if index == 0 {
+			status = "Fail"
+		}
+		executions[index] = RepoEvalExecutionRow{
+			CommitShort:  fmt.Sprintf("abc%04d", index),
+			StatusLabel:  status,
+			ErrorSummary: "sandbox <OOM|kill>\nwith_underscore",
+			ErrorSamples: 2,
+		}
+	}
+	rendered := RenderRepoEvalDetailMarkdown(RepoEvalDetailView{
+		Repo: RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}, EvalID: "suite/check_pipe|tag<1>",
+		EvalSet: "core_set", Branch: "main", TotalExecutions: len(executions), TotalSamples: 70, Executions: executions,
+	}, "/github.com/gke-labs/eval-runner/eval/suite/check")
+	for _, want := range []string{
+		`# suite/check\_pipe\|tag&lt;1&gt;`, `- **EvalSet:** core\_set`, `**Fail**`, `**Error**`,
+		`2 err: sandbox &lt;OOM\|kill&gt; with\_underscore`, `... and 5 more executions (see HTML view)`,
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("rendered markdown missing %q:\n%s", want, rendered)
+		}
+	}
+	if !utf8.ValidString(rendered) || len(rendered) > maxSummaryMarkdownBytes {
+		t.Errorf("rendered markdown invalid UTF-8 or exceeded size limit (len=%d)", len(rendered))
 	}
 }

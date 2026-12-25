@@ -16,6 +16,8 @@ package ui
 
 import (
 	"fmt"
+	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -61,13 +63,14 @@ type RepoEvalModelScore struct {
 	CostTooltip   string  `json:"-"`
 }
 
-// RepoEvalDetailView is the view model for GET /{host}/{owner}/{repo}/eval/{evalID...} and its .json endpoint.
+// RepoEvalDetailView is the view model for GET /{host}/{owner}/{repo}/eval/{evalID...} and its .json/.md endpoints.
 type RepoEvalDetailView struct {
 	ActiveTab         NavTab                `json:"-"`
 	Repo              RepoRef               `json:"repo"`
 	Namespace         string                `json:"namespace,omitempty"`
 	LinkNamespace     string                `json:"-"`
 	JSONLink          string                `json:"-"`
+	MarkdownLink      string                `json:"-"`
 	Branch            string                `json:"branch,omitempty"`
 	Model             string                `json:"model,omitempty"`
 	HasMultipleModels bool                  `json:"hasMultipleModels,omitempty"`
@@ -937,9 +940,10 @@ func buildRepoEvalDetailView(
 		return evalDetailLinkForModel(repo, evalID, branch, includeBranch, model, linkNamespace)
 	})
 	overviewLink, evalsLink := buildRepoOverviewLinks(repo, branch, includeBranch, selectedModel, linkNamespace)
-	jsonLink := ""
+	jsonLink, markdownLink := "", ""
 	if repo.Host != "" {
 		jsonLink = evalDetailURL(repo, evalID, ".json", branch, includeBranch, selectedModel, linkNamespace)
+		markdownLink = evalDetailURL(repo, evalID, ".md", branch, includeBranch, selectedModel, linkNamespace)
 	}
 
 	collection := allCollection
@@ -963,6 +967,7 @@ func buildRepoEvalDetailView(
 			Namespace:             namespace,
 			LinkNamespace:         linkNamespace,
 			JSONLink:              jsonLink,
+			MarkdownLink:          markdownLink,
 			Branch:                branch,
 			Model:                 selectedModel,
 			HasMultipleModels:     hasMultipleModels,
@@ -1002,6 +1007,7 @@ func buildRepoEvalDetailView(
 		Namespace:                  namespace,
 		LinkNamespace:              linkNamespace,
 		JSONLink:                   jsonLink,
+		MarkdownLink:               markdownLink,
 		Branch:                     branch,
 		Model:                      selectedModel,
 		HasMultipleModels:          hasMultipleModels,
@@ -1089,14 +1095,17 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 	allCollection := collectEvalExecutions(seriesRuns, evalID)
 	pullRequestRuns := collectPullRequestRuns(runList.Items, repo)
 	allPullRequestCollection := collectEvalExecutions(pullRequestRuns, evalID)
-	wantJSON := false
-	if len(allCollection.records) == 0 && len(allPullRequestCollection.records) == 0 {
-		if trimmed, ok := strings.CutSuffix(evalID, ".json"); ok && trimmed != "" && !strings.HasSuffix(r.URL.Path, "/") {
-			allCollection = collectEvalExecutions(seriesRuns, trimmed)
-			allPullRequestCollection = collectEvalExecutions(pullRequestRuns, trimmed)
-			if len(allCollection.records) > 0 || len(allPullRequestCollection.records) > 0 {
-				evalID = trimmed
-				wantJSON = true
+	format := ""
+	if len(allCollection.records) == 0 && len(allPullRequestCollection.records) == 0 && !strings.HasSuffix(r.URL.Path, "/") {
+		for _, suffix := range []string{".json", ".md"} {
+			if trimmed, ok := strings.CutSuffix(evalID, suffix); ok && trimmed != "" {
+				allCollection = collectEvalExecutions(seriesRuns, trimmed)
+				allPullRequestCollection = collectEvalExecutions(pullRequestRuns, trimmed)
+				if len(allCollection.records) > 0 || len(allPullRequestCollection.records) > 0 {
+					evalID = trimmed
+					format = suffix
+				}
+				break
 			}
 		}
 	}
@@ -1119,8 +1128,18 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 		hasStorage,
 	)
 
-	if wantJSON {
+	switch format {
+	case ".json":
 		writeDetailJSON(w, view)
+		return
+	case ".md":
+		markdown := RenderRepoEvalDetailMarkdown(view, evalDetailLinkForModel(repo, evalID, branch, includeBranch, selectedModel, linkNamespace))
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		if _, err := io.WriteString(w, markdown); err != nil {
+			log.Printf("failed to write eval detail markdown for %s/%s/%s: %v", namespace, repo.String(), evalID, err)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
