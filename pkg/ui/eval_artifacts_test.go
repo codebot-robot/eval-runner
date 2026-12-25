@@ -715,6 +715,9 @@ func TestServerTaskArtifacts(t *testing.T) {
 		if strings.Contains(nilBody, "/artifacts/kind-up.log") {
 			t.Errorf("expected no artifact links when storage is not configured")
 		}
+		if strings.Contains(nilBody, `data-artifact-url=`) || strings.Contains(nilBody, "<script") {
+			t.Errorf("expected no inline preview details or script when storage is not configured")
+		}
 	})
 
 	t.Run("TaskDetailAndSampleDetailPages_ShowLogsAndArtifacts", func(t *testing.T) {
@@ -734,6 +737,9 @@ func TestServerTaskArtifacts(t *testing.T) {
 			FormatByteSize64(int64(len(litellmContent))),
 			`href="` + expectedArtifactHref + `"`,
 			`download="litellm.log"`,
+			`<details class="artifact-preview" data-artifact-url="` + expectedArtifactHref + `">`,
+			`<tr id="sample-1" class="sample-row">`,
+			`<a href="#sample-1" class="sample-anchor"`,
 			"sample-1",
 		} {
 			if !strings.Contains(taskBody, expected) {
@@ -979,8 +985,16 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 		if err := RenderEvalSamplesList(&withoutBuffer, withoutArtifacts); err != nil {
 			t.Fatalf("RenderEvalSamplesList without artifacts failed: %v", err)
 		}
-		if strings.Contains(withoutBuffer.String(), "Logs &amp; Artifacts") {
+		withoutRendered := withoutBuffer.String()
+		if strings.Contains(withoutRendered, "Logs &amp; Artifacts") {
 			t.Errorf("expected no Logs & Artifacts section when Artifacts is empty")
+		}
+		if strings.Contains(withoutRendered, "<script") {
+			t.Errorf("expected no <script> tag when there are no previewable artifacts")
+		}
+		wantHeaderLog := `<span class="log-path mono" title="gs://bucket/runs/abc1234/bench/eval/results.json">results.json</span>`
+		if !strings.Contains(withoutRendered, wantHeaderLog) {
+			t.Errorf("expected clean log label in samples header %q", wantHeaderLog)
 		}
 
 		withArtifacts := withoutArtifacts
@@ -997,6 +1011,12 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/evals/bench%2Feval/artifacts/litellm.log",
 			},
 			{
+				Name:      "bundle.tar.gz",
+				SizeBytes: 4096,
+				SizeText:  "4.0 KB",
+				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/evals/bench%2Feval/artifacts/bundle.tar.gz",
+			},
+			{
 				Name:      `bad<img src=x>.log`,
 				SizeBytes: 12,
 				SizeText:  "12 B",
@@ -1010,9 +1030,11 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 		rendered := withBuffer.String()
 		for _, expected := range []string{
 			"Logs &amp; Artifacts",
-			"2 files",
+			"3 files",
 			"litellm.log",
 			"2.0 KB",
+			`<details class="artifact-preview" data-artifact-url="/github.com/gke-labs/eval-runner/runs/run-1/evals/bench%2Feval/artifacts/litellm.log">`,
+			"bundle.tar.gz",
 			"&lt;script&gt;alert(1)&lt;/script&gt;",
 			"bad&lt;img src=x&gt;.log",
 			"No evaluation results log recorded for this eval.",
@@ -1021,7 +1043,10 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 				t.Errorf("expected rendered task page to contain %q", expected)
 			}
 		}
-		for _, dangerous := range []string{"<script", "<img"} {
+		if strings.Contains(rendered, `data-artifact-url="/github.com/gke-labs/eval-runner/runs/run-1/evals/bench%2Feval/artifacts/bundle.tar.gz"`) {
+			t.Errorf("expected non-text artifact bundle.tar.gz not to render inline preview")
+		}
+		for _, dangerous := range []string{"<script>alert(1)</script>", "<img"} {
 			if strings.Contains(rendered, dangerous) {
 				t.Errorf("found unescaped dangerous markup %q in rendered task page", dangerous)
 			}

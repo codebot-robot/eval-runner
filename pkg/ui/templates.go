@@ -1736,9 +1736,9 @@ const runDetailTemplate = `
                 <td>
                   {{ if .LogPath }}
                   {{ if .SamplesLink }}
-                  <a href="{{ .SamplesLink }}" class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</a>
+                  <a href="{{ .SamplesLink }}" class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</a>
                   {{ else }}
-                  <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>
+                  <span class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</span>
                   {{ end }}
                   {{ if .LogURL }}<a href="{{ .LogURL }}" target="_blank" rel="noopener noreferrer" title="open in Cloud Storage" style="margin-left:4px">&#8599;</a>{{ end }}
                   {{ else if gt .ArtifactCount 0 }}
@@ -2588,6 +2588,10 @@ const trajectoryCSS = `
 .breadcrumb a:hover { text-decoration: underline; }
 .sample-link { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); text-decoration: none; font-weight: 500; }
 .sample-link:hover { text-decoration: underline; color: var(--indigo); }
+.sample-row:target { background: var(--indigo-soft); }
+.sample-id-cell { display: inline-flex; align-items: center; gap: 6px; }
+.sample-anchor { color: var(--muted); text-decoration: none; opacity: 0.45; font-size: 12px; padding: 0 2px; }
+.sample-row:hover .sample-anchor, .sample-row:target .sample-anchor, .sample-anchor:focus { opacity: 1; color: var(--indigo); text-decoration: none; }
 .st { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .st.p { background: var(--good); }
 .st.f { background: var(--bad); }
@@ -2626,12 +2630,19 @@ details.ev.bad > .ev-body { border-top-color: #FECACA; }
 .artifacts-count { font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .artifacts-eval-link { font-size: 12px; color: var(--indigo); }
 .artifacts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.artifact-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; flex-wrap: wrap; }
+.artifact-item { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+.artifact-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .artifact-info { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .artifact-link { font-size: 13px; font-weight: 500; color: var(--indigo); word-break: break-all; }
 .artifact-name { font-size: 13px; font-weight: 500; color: var(--ink); word-break: break-all; }
 .artifact-size { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .artifact-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.artifact-preview { border-top: 1px solid var(--line); padding-top: 6px; }
+.artifact-preview-summary { font-size: 12px; font-weight: 500; color: var(--indigo); cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; user-select: none; }
+.artifact-preview-summary::-webkit-details-marker { display: none; }
+.artifact-preview-summary::before { content: "▸"; font-family: var(--mono); color: var(--muted); }
+.artifact-preview[open] > .artifact-preview-summary::before { content: "▾"; }
+.artifact-preview-content { margin: 8px 0 0; padding: 10px 12px; max-height: 420px; overflow: auto; background: var(--canvas); border: 1px solid var(--line); border-radius: 6px; font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--ink); white-space: pre-wrap; word-break: break-word; }
 .artifacts-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .artifact-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; color: var(--indigo); text-decoration: none; }
 .artifact-chip:hover { background: var(--indigo-soft); border-color: #C7D2FE; text-decoration: none; }
@@ -2664,7 +2675,7 @@ const evalSamplesListTemplate = `
       <div class="card-header" style="align-items:flex-start;flex-direction:column;gap:8px">
         <h1 class="card-title mono" style="font-size:22px">{{ .EvalID }}{{- if eq .Phase "Failed" }} <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- end }}{{- if gt .ErrorSamples 0 }} <span class="chip bad"><span class="dot"></span>{{ .ErrorSamples }} {{ if eq .ErrorSamples 1 }}err{{ else }}errs{{ end }}</span>{{- end }}</h1>
         <div class="meta mono" style="font-size:12px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px">
-          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span>{{- end }}<span>commit <span class="mono">{{ .Commit }}</span></span><span>·</span><span>{{ .Model }}</span>{{- if .LogPath }}<span>·</span><span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>{{- end }}
+          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span>{{- end }}<span>commit <span class="mono">{{ .Commit }}</span></span><span>·</span><span>{{ .Model }}</span>{{- if .LogPath }}<span>·</span><span class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</span>{{- end }}
         </div>
       </div>
       {{- if .EvalMessage }}
@@ -2686,19 +2697,27 @@ const evalSamplesListTemplate = `
         <ul class="artifacts-list">
           {{- range .Artifacts }}
           <li class="artifact-item">
-            <div class="artifact-info">
+            <div class="artifact-row">
+              <div class="artifact-info">
+                {{- if .Link }}
+                <a href="{{ .Link }}" class="artifact-link mono" target="_blank" rel="noopener noreferrer">{{ .Name }}</a>
+                {{- else }}
+                <span class="artifact-name mono">{{ .Name }}</span>
+                {{- end }}
+                <span class="artifact-size mono">{{ .SizeText }}</span>
+              </div>
               {{- if .Link }}
-              <a href="{{ .Link }}" class="artifact-link mono" target="_blank" rel="noopener noreferrer">{{ .Name }}</a>
-              {{- else }}
-              <span class="artifact-name mono">{{ .Name }}</span>
+              <div class="artifact-actions">
+                <a href="{{ .Link }}" class="btn-page" target="_blank" rel="noopener noreferrer">View</a>
+                <a href="{{ .Link }}" download="{{ .Name }}" class="btn-page">Download</a>
+              </div>
               {{- end }}
-              <span class="artifact-size mono">{{ .SizeText }}</span>
             </div>
-            {{- if .Link }}
-            <div class="artifact-actions">
-              <a href="{{ .Link }}" class="btn-page" target="_blank" rel="noopener noreferrer">View</a>
-              <a href="{{ .Link }}" download="{{ .Name }}" class="btn-page">Download</a>
-            </div>
+            {{- if .CanPreview }}
+            <details class="artifact-preview" data-artifact-url="{{ .Link }}">
+              <summary class="artifact-preview-summary">Preview inline</summary>
+              <pre class="artifact-preview-content">Inline preview requires JavaScript. Use View or Download above.</pre>
+            </details>
             {{- end }}
           </li>
           {{- end }}
@@ -2741,13 +2760,16 @@ const evalSamplesListTemplate = `
         </thead>
         <tbody>
           {{ range .Samples }}
-          <tr>
+          <tr id="{{ .RowAnchorID }}" class="sample-row">
             <td class="mono">
-              {{ if .Link }}<a href="{{ .Link }}" class="sample-link">
-                <span class="st {{ if eq .Status "pass" }}p{{ else if or (eq .Status "fail") (eq .Status "error") .Error }}f{{ end }}"></span>
-                {{ .ID }}
-              </a>{{ else }}<span class="st {{ if eq .Status "pass" }}p{{ else if or (eq .Status "fail") (eq .Status "error") .Error }}f{{ end }}"></span>
-              {{ .ID }}{{ end }}
+              <div class="sample-id-cell">
+                {{ if .Link }}<a href="{{ .Link }}" class="sample-link">
+                  <span class="st {{ if eq .Status "pass" }}p{{ else if or (eq .Status "fail") (eq .Status "error") .Error }}f{{ end }}"></span>
+                  {{ .ID }}
+                </a>{{ else }}<span class="sample-link"><span class="st {{ if eq .Status "pass" }}p{{ else if or (eq .Status "fail") (eq .Status "error") .Error }}f{{ end }}"></span>
+                {{ .ID }}</span>{{ end }}
+                <a href="#{{ .RowAnchorID }}" class="sample-anchor" title="Link to sample {{ .ID }}" aria-label="Link to sample {{ .ID }}">#</a>
+              </div>
             </td>
             <td>
               <span class="chip chip-{{ .StatusClass }}">{{ if and .Error (eq .Score "—") }}ERR{{ else }}{{ .Score }}{{ end }}</span>{{- if and .Error (ne .Score "—") }} <span class="chip bad" style="font-size:11px;padding:1px 6px">ERR</span>{{- end }}
@@ -2792,6 +2814,36 @@ const evalSamplesListTemplate = `
       </div>
     </div>
   </main>
+  {{- if .HasPreviewableArtifacts }}
+  <script>
+  (() => {
+    const maxPreviewChars = 128 * 1024;
+    document.querySelectorAll("details.artifact-preview[data-artifact-url]").forEach((details) => {
+      const pre = details.querySelector(".artifact-preview-content");
+      if (!pre) return;
+      let state = "idle";
+      details.addEventListener("toggle", async () => {
+        if (!details.open || state === "loading" || state === "loaded") return;
+        state = "loading";
+        pre.textContent = "Loading…";
+        try {
+          const response = await fetch(details.dataset.artifactUrl, { headers: { Accept: "text/plain" } });
+          if (!response.ok) throw new Error("HTTP " + response.status);
+          let text = await response.text();
+          if (text.length > maxPreviewChars) {
+            text = text.slice(0, maxPreviewChars) + "\n\n… preview truncated; use View or Download for full file.";
+          }
+          pre.textContent = text === "" ? "(empty file)" : text;
+          state = "loaded";
+        } catch (error) {
+          pre.textContent = "Failed to load preview (" + (error && error.message ? error.message : "error") + "). Use View or Download.";
+          state = "idle";
+        }
+      });
+    });
+  })();
+  </script>
+  {{- end }}
 </body>
 </html>
 `
@@ -2823,7 +2875,7 @@ const sampleTranscriptTemplate = `
         </h2>
         <div class="meta mono" style="font-size:12px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px">
           {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span><a href="{{ if .SamplesLink }}{{ .SamplesLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s/evals/%s/samples" .RunName .EscapedEvalID) .LinkNamespace }}{{ end }}" style="color:var(--muted)">All samples</a>{{- if .LogPath }}<span>·</span>{{- end }}{{- end }}
-          {{- if .LogPath }}<span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>{{- end }}
+          {{- if .LogPath }}<span class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</span>{{- end }}
         </div>
       </div>
       {{- if .Error }}
@@ -2950,6 +3002,7 @@ var funcMap = template.FuncMap{
 	"runLink":                 runLink,
 	"escapeEvalPath":          escapeEvalPath,
 	"evidenceReasonChipClass": evidenceReasonChipClass,
+	"logLabel":                FormatLogLabel,
 	"metricLink": func(linkNamespace, metric, selectedEvalSet string) string {
 		values := url.Values{}
 		values.Set("metric", metric)

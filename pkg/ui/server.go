@@ -5106,7 +5106,8 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 	}
 
 	var sampleRows []EvalSampleRow
-	for _, sRecord := range samples[startIdx:endIdx] {
+	usedAnchors := make(map[string]struct{}, endIdx-startIdx)
+	for index, sRecord := range samples[startIdx:endIdx] {
 		statusClass := "neutral"
 		if sRecord.Status == "pass" {
 			statusClass = "good"
@@ -5131,6 +5132,7 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 		sampleRows = append(sampleRows, EvalSampleRow{
 			ID:                 sRecord.ID,
 			EscapedID:          url.PathEscape(sRecord.ID),
+			AnchorID:           assignSampleAnchorID(sRecord.ID, startIdx+index+1, usedAnchors),
 			Score:              sRecord.ScoreStr,
 			Status:             sRecord.Status,
 			StatusClass:        statusClass,
