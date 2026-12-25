@@ -1398,6 +1398,6 @@ func applyPrebuildStatusUpdates(
 		status.Summary = ComputeRunSummary(status.Evals)
 	}
 	if supersededByRun != "" && !hasPendingEvalOrActivePrebuild(status) {
-		applySupersededToRunStatus(status, generation, supersededByRun, now)
+		applySupersededToRunStatus(status, generation, supersedeDecision{state: supersedeDrain, supersedingRun: supersededByRun}, now)
 	}
 }
