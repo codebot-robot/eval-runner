@@ -25,8 +25,9 @@ import (
 )
 
 type repoRegistryCacheKey struct {
-	namespace string
-	repoKey   string
+	namespace   string
+	repoKey     string
+	storageSize string
 }
 
 func taskNeedsRegistry(manifestTask *v1alpha1.ManifestEval) bool {
@@ -80,7 +81,7 @@ func (r *RunReconciler) resetReadyRepoRegistries() {
 
 // ensureRepoRegistry lazily reconciles run's isolated OCI registry PVC, Deployment,
 // and Service when RegistryServicePortalEnabled is true, caching ready state in memory
-// by (namespace, repoKey) to avoid repeated uncached API lookups per task.
+// by (namespace, repoKey, storageSize) to avoid repeated uncached API lookups per task.
 // Returns (false, nil) while a newly created or updating registry Deployment is not yet ready.
 func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Run) (bool, error) {
 	if r.Client == nil || run == nil {
@@ -89,6 +90,7 @@ func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Ru
 	r.cfgMu.RLock()
 	enabled := r.Config.ServicePortal.RegistryServicePortalEnabled
 	namespace := r.Config.ServicePortal.EffectiveServicePortalsNamespace()
+	storageSize := r.Config.ServicePortal.EffectiveRegistryServicePortalStorageSize()
 	r.cfgMu.RUnlock()
 	if !enabled {
 		return true, nil
@@ -98,8 +100,9 @@ func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Ru
 		return true, nil
 	}
 	cacheKey := repoRegistryCacheKey{
-		namespace: namespace,
-		repoKey:   repoKey,
+		namespace:   namespace,
+		repoKey:     repoKey,
+		storageSize: storageSize,
 	}
 
 	r.readyRepoRegistriesMu.Lock()
@@ -110,7 +113,7 @@ func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Ru
 	}
 
 	logger := log.FromContext(ctx)
-	ready, err := registryportal.ReconcileRepoRegistry(ctx, r.Client, repoKey, namespace, logger)
+	ready, err := registryportal.ReconcileRepoRegistry(ctx, r.Client, repoKey, namespace, storageSize, logger)
 	if err != nil {
 		return false, err
 	}

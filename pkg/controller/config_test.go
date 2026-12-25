@@ -349,53 +349,54 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 	// 3. all recognized keys
 	cmRecognized := &corev1.ConfigMap{
 		Data: map[string]string{
-			"artifactBucket":                "gs://b",
-			"artifactDir":                   "/tmp",
-			"artifactCacheDirectory":        "/tmp/eval-runner-artifacts",
-			"artifactMaxUploadBytes":        "10485760",
-			"discoveryDeadline":             "10m",
-			"executionDeadline":             "30m",
-			"maxParallelEvals":              "4",
-			"globalMaxParallelEvals":        "32",
-			"maxParallelKindSandboxes":      "6",
-			ConfigMapKeyModelSecret:         "sec",
-			ConfigMapKeyModelPrices:         "{}",
-			ConfigMapKeyRepositories:        "org/repo",
-			"sessionServerURL":              "http://eval-runner-sessionserver.eval-runner.svc:8080",
-			"runServerURL":                  "http://eval-runner-sessionserver.eval-runner.svc:8080",
-			"sandboxdImage":                 "img:tag",
-			"sandboxRuntimeClassName":       "gvisor",
-			"dindSandboxRuntimeClassName":   "kata-qemu",
-			"evalGracePeriod":               "30s",
-			"warmEvalSetIdleTTL":            "10m",
-			"githubTokenSecret":             "gh-token",
-			"githubAppSecret":               "gh-app",
-			"uiBaseURL":                     "https://ui",
-			"inconclusivePolicy":            "neutral",
-			"githubWebhookSecret":           "gh-wh",
-			"webhookRepositories":           "org/repo",
-			"allowedCloneHosts":             "github.com",
-			"defaultModel":                  "model",
-			"defaultLimit":                  "5",
-			"defaultBatchSize":              "8",
-			"defaultMaxSamplesPerEval":      "64",
-			"defaultBudgetUSD":              "0.50",
-			"commandUsers":                  "user1,user2",
-			"sandboxEgressHosts":            "*.googleapis.com,github.com",
-			"headTopUpInterval":             "6h",
-			"headTargetCIHalfWidth":         "0.05",
-			"headMaxSamplesPerEval":         "64",
-			"headTopUpTimeBudget":           "15m",
-			"headTopUpMaxEvals":             "12",
-			"goproxyServicePortalEnabled":   "true",
-			"registryServicePortalEnabled":  "true",
-			"httpCacheServicePortalEnabled": "true",
-			"ociCacheServicePortalEnabled":  "true",
-			"servicePortalsNamespace":       "eval-runner-service-portals",
-			"gitMirrorEnabled":              "true",
-			"gitMirrorStorageSize":          "50Gi",
-			"dindStorageClass":              "ssd-csi",
-			"dindStorageSize":               "80Gi",
+			"artifactBucket":                   "gs://b",
+			"artifactDir":                      "/tmp",
+			"artifactCacheDirectory":           "/tmp/eval-runner-artifacts",
+			"artifactMaxUploadBytes":           "10485760",
+			"discoveryDeadline":                "10m",
+			"executionDeadline":                "30m",
+			"maxParallelEvals":                 "4",
+			"globalMaxParallelEvals":           "32",
+			"maxParallelKindSandboxes":         "6",
+			ConfigMapKeyModelSecret:            "sec",
+			ConfigMapKeyModelPrices:            "{}",
+			ConfigMapKeyRepositories:           "org/repo",
+			"sessionServerURL":                 "http://eval-runner-sessionserver.eval-runner.svc:8080",
+			"runServerURL":                     "http://eval-runner-sessionserver.eval-runner.svc:8080",
+			"sandboxdImage":                    "img:tag",
+			"sandboxRuntimeClassName":          "gvisor",
+			"dindSandboxRuntimeClassName":      "kata-qemu",
+			"evalGracePeriod":                  "30s",
+			"warmEvalSetIdleTTL":               "10m",
+			"githubTokenSecret":                "gh-token",
+			"githubAppSecret":                  "gh-app",
+			"uiBaseURL":                        "https://ui",
+			"inconclusivePolicy":               "neutral",
+			"githubWebhookSecret":              "gh-wh",
+			"webhookRepositories":              "org/repo",
+			"allowedCloneHosts":                "github.com",
+			"defaultModel":                     "model",
+			"defaultLimit":                     "5",
+			"defaultBatchSize":                 "8",
+			"defaultMaxSamplesPerEval":         "64",
+			"defaultBudgetUSD":                 "0.50",
+			"commandUsers":                     "user1,user2",
+			"sandboxEgressHosts":               "*.googleapis.com,github.com",
+			"headTopUpInterval":                "6h",
+			"headTargetCIHalfWidth":            "0.05",
+			"headMaxSamplesPerEval":            "64",
+			"headTopUpTimeBudget":              "15m",
+			"headTopUpMaxEvals":                "12",
+			"goproxyServicePortalEnabled":      "true",
+			"registryServicePortalEnabled":     "true",
+			"registryServicePortalStorageSize": "100Gi",
+			"httpCacheServicePortalEnabled":    "true",
+			"ociCacheServicePortalEnabled":     "true",
+			"servicePortalsNamespace":          "eval-runner-service-portals",
+			"gitMirrorEnabled":                 "true",
+			"gitMirrorStorageSize":             "50Gi",
+			"dindStorageClass":                 "ssd-csi",
+			"dindStorageSize":                  "80Gi",
 		},
 	}
 	if unknown := UnknownConfigMapKeys(cmRecognized); unknown != nil {
@@ -1234,6 +1235,24 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 					"servicePortalsNamespace": "INVALID_NAMESPACE!",
 				},
 			},
+			{
+				name: "invalid registry storage size",
+				data: map[string]string{
+					"registryServicePortalStorageSize": "not-a-size",
+				},
+			},
+			{
+				name: "zero registry storage size",
+				data: map[string]string{
+					"registryServicePortalStorageSize": "0",
+				},
+			},
+			{
+				name: "negative registry storage size",
+				data: map[string]string{
+					"registryServicePortalStorageSize": "-10Gi",
+				},
+			},
 		}
 		for _, tc := range invalidCases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1252,14 +1271,15 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
-				"servicePortalControllerAddress": "127.0.0.1:8443",
-				"servicePortalControllerCAFile":  "/etc/service-portal/tls.crt",
-				"servicePortalTokenFile":         "/var/run/secrets/service-portal/token",
-				"servicePortalAllowedHosts":      "none",
-				"servicePortalAllowedHTTPHosts":  "none",
-				"servicePortalModelBaseURL":      "none",
-				"registryServicePortalEnabled":   "true",
-				"servicePortalsNamespace":        "custom-service-portals",
+				"servicePortalControllerAddress":   "127.0.0.1:8443",
+				"servicePortalControllerCAFile":    "/etc/service-portal/tls.crt",
+				"servicePortalTokenFile":           "/var/run/secrets/service-portal/token",
+				"servicePortalAllowedHosts":        "none",
+				"servicePortalAllowedHTTPHosts":    "none",
+				"servicePortalModelBaseURL":        "none",
+				"registryServicePortalEnabled":     "true",
+				"registryServicePortalStorageSize": "120Gi",
+				"servicePortalsNamespace":          "custom-service-portals",
 			},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
@@ -1272,6 +1292,9 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 		}
 		if cfg.ServicePortal.AllowedHosts != nil || cfg.ServicePortal.AllowedHTTPHosts != nil || cfg.ServicePortal.ModelBaseURL != "" {
 			t.Errorf("expected none sentinels to clear portal lists/URL, got %+v", cfg.ServicePortal)
+		}
+		if cfg.ServicePortal.RegistryServicePortalStorageSize != "120Gi" {
+			t.Errorf("RegistryServicePortalStorageSize = %q, want 120Gi", cfg.ServicePortal.RegistryServicePortalStorageSize)
 		}
 		wantHost := registryportal.ServiceHost("gke-labs_eval-runner", "custom-service-portals")
 		if got := cfg.ServicePortal.RegistryServicePortalHostForRepoKey("gke-labs_eval-runner"); got != wantHost {
@@ -1300,6 +1323,7 @@ func TestOptions_NormalizeAndValidate(t *testing.T) {
 		controllerOptions.AffinityMode = "  PRUNE  "
 		controllerOptions.DefaultCohort = "   "
 		controllerOptions.ServicePortalsNamespace = "   "
+		controllerOptions.RegistryServicePortalStorageSize = "   "
 
 		if err := controllerOptions.NormalizeAndValidate(); err != nil {
 			t.Fatalf("NormalizeAndValidate failed: %v", err)
@@ -1324,6 +1348,9 @@ func TestOptions_NormalizeAndValidate(t *testing.T) {
 		}
 		if controllerOptions.ServicePortalsNamespace != DefaultServicePortalsNamespace {
 			t.Errorf("ServicePortalsNamespace = %q, want %q", controllerOptions.ServicePortalsNamespace, DefaultServicePortalsNamespace)
+		}
+		if controllerOptions.RegistryServicePortalStorageSize != registryportal.DefaultStorageSize {
+			t.Errorf("RegistryServicePortalStorageSize = %q, want %q", controllerOptions.RegistryServicePortalStorageSize, registryportal.DefaultStorageSize)
 		}
 	})
 

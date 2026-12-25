@@ -261,6 +261,10 @@ type CachingServicePortalOptions struct {
 	// RegistryServicePortalEnabled enables the in-cluster OCI registry service portal for task sandboxes.
 	RegistryServicePortalEnabled bool `desc:"Enable the in-cluster OCI registry service portal for task sandboxes"`
 
+	// RegistryServicePortalStorageSize is the PersistentVolumeClaim storage size for each per-repository OCI registry (e.g. 50Gi).
+	// Defaults to registryportal.DefaultStorageSize when empty.
+	RegistryServicePortalStorageSize string `desc:"PersistentVolumeClaim storage size for each per-repository OCI registry (e.g. 50Gi)"`
+
 	// HTTPCacheServicePortalEnabled forwards package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal.
 	HTTPCacheServicePortalEnabled bool `desc:"Enable forwarding package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal"`
 
@@ -277,11 +281,13 @@ var _ options.Defaulter = (*CachingServicePortalOptions)(nil)
 // InitDefaults populates non-zero built-in default values for caching service portal options.
 func (cachingOptions *CachingServicePortalOptions) InitDefaults() {
 	cachingOptions.ServicePortalsNamespace = DefaultServicePortalsNamespace
+	cachingOptions.RegistryServicePortalStorageSize = registryportal.DefaultStorageSize
 }
 
-// Normalize restores the default namespace when whitespace-only.
+// Normalize restores required defaults when whitespace-only.
 func (cachingOptions *CachingServicePortalOptions) Normalize() {
 	cachingOptions.ServicePortalsNamespace = options.NormalizeRequiredString(cachingOptions.ServicePortalsNamespace, DefaultServicePortalsNamespace)
+	cachingOptions.RegistryServicePortalStorageSize = options.NormalizeRequiredString(cachingOptions.RegistryServicePortalStorageSize, registryportal.DefaultStorageSize)
 }
 
 // Validate reports an error if the caching service portal configuration is invalid.
@@ -289,6 +295,11 @@ func (cachingOptions CachingServicePortalOptions) Validate() error {
 	if trimmedNamespace := strings.TrimSpace(cachingOptions.ServicePortalsNamespace); trimmedNamespace != "" {
 		if errs := validation.IsDNS1123Label(trimmedNamespace); len(errs) > 0 {
 			return fmt.Errorf("invalid servicePortalsNamespace %q: %s", cachingOptions.ServicePortalsNamespace, strings.Join(errs, ", "))
+		}
+	}
+	if trimmedStorageSize := strings.TrimSpace(cachingOptions.RegistryServicePortalStorageSize); trimmedStorageSize != "" {
+		if _, err := registryportal.ParseStorageSize(trimmedStorageSize); err != nil {
+			return fmt.Errorf("invalid registryServicePortalStorageSize %q: %w", cachingOptions.RegistryServicePortalStorageSize, err)
 		}
 	}
 	return nil
@@ -317,6 +328,16 @@ func (options ServicePortalOptions) EffectiveServicePortalsNamespace() string {
 		return DefaultServicePortalsNamespace
 	}
 	return trimmedNamespace
+}
+
+// EffectiveRegistryServicePortalStorageSize returns the normalized PVC storage size for
+// per-repository OCI registries, defaulting to registryportal.DefaultStorageSize when empty.
+func (options ServicePortalOptions) EffectiveRegistryServicePortalStorageSize() string {
+	trimmedStorageSize := strings.TrimSpace(options.RegistryServicePortalStorageSize)
+	if trimmedStorageSize == "" {
+		return registryportal.DefaultStorageSize
+	}
+	return trimmedStorageSize
 }
 
 // RegistryServicePortalHostForRepoKey returns the cluster-internal DNS hostname of the
