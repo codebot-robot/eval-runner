@@ -582,7 +582,23 @@ func annotateModelCostComparison(summaries []RepoOverviewModelSummary) (bool, bo
 	return hasModelCost, hasModelLatency
 }
 
+func setRepoOverviewJSONLink(view *RepoOverviewView, params repoOverviewQueryParams) {
+	if view.Repo.Host == "" {
+		return
+	}
+	if params.LinkNamespace == "" {
+		params.LinkNamespace = view.LinkNamespace
+	}
+	view.JSONLink = params.url(view.Repo.Path() + ".json")
+}
+
 func buildRepoOverviewView(obs *RepoObservations, namespace string, params repoOverviewQueryParams) RepoOverviewView {
+	view := buildRepoOverviewViewBody(obs, namespace, params)
+	setRepoOverviewJSONLink(&view, params)
+	return view
+}
+
+func buildRepoOverviewViewBody(obs *RepoObservations, namespace string, params repoOverviewQueryParams) RepoOverviewView {
 	basePath := repoLink(obs.Ref, "", "")
 	selectedModel := normalizeOverviewModelParam(params.Model)
 	params.Model = selectedModel
