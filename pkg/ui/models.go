@@ -3735,13 +3735,14 @@ func IsPreviewableArtifact(name string) bool {
 }
 
 // EvalSamplesListView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples
-// and its .json endpoint.
+// and its .json and .md endpoints.
 type EvalSamplesListView struct {
 	ActiveTab        NavTab             `json:"-"`
 	Repo             RepoRef            `json:"-"`
 	Namespace        string             `json:"namespace,omitempty"`
 	LinkNamespace    string             `json:"-"`
 	JSONLink         string             `json:"-"`
+	MarkdownLink     string             `json:"-"`
 	OverviewLink     string             `json:"-"`
 	EvalDetailLink   string             `json:"-"`
 	RunLink          string             `json:"-"`
