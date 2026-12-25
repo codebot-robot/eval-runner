@@ -739,8 +739,25 @@ func collectSeries(runs []v1alpha1.Run, ref RepoRef, branch, cohort string) []se
 	return matched
 }
 
+func (s *Server) parseRepoOverviewRoute(r *http.Request) (RepoRef, bool, bool) {
+	rawName := strings.TrimSpace(r.PathValue("repo"))
+	name, wantJSON := rawName, false
+	if !strings.HasSuffix(r.URL.Path, "/") {
+		name, wantJSON = strings.CutSuffix(rawName, ".json")
+	}
+	ref := RepoRef{
+		Host:  strings.ToLower(strings.TrimSpace(r.PathValue("host"))),
+		Owner: strings.TrimSpace(r.PathValue("owner")),
+		Name:  name,
+	}
+	if !ref.IsValid() {
+		return RepoRef{}, false, false
+	}
+	return ref, wantJSON, true
+}
+
 func (s *Server) handleRepoOverview(w http.ResponseWriter, r *http.Request) {
-	ref, ok := s.parseRouteRepo(r)
+	ref, wantJSON, ok := s.parseRepoOverviewRoute(r)
 	if !ok {
 		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
 		return
@@ -750,10 +767,10 @@ func (s *Server) handleRepoOverview(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "invalid namespace", "invalid namespace query param", err)
 		return
 	}
-	s.renderRepoOverview(w, r, ns, ref)
+	s.renderRepoOverview(w, r, ns, ref, wantJSON)
 }
 
-func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef) {
+func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, wantJSON bool) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
 	query := r.URL.Query()
@@ -772,31 +789,35 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 		Sort:           parseEvalSortOrder(query.Get("sort")),
 	}
 
+	var view RepoOverviewView
+	useEmptyFastPath := false
 	if s.hasRunStats() {
 		statsResponse, statsErr := s.queryRunStats(ctx, sessionserver.RunStatsFilter{Namespace: ns})
 		if statsErr != nil {
 			log.Printf("warning: failed to query run stats for %s in namespace %q, falling back to Run list: %v", ref.String(), ns, statsErr)
 		} else if repoHasNoBaselineRuns(statsResponse.Runs, ref) {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			if err := RenderRepoOverview(w, buildEmptyRepoOverviewView(ref, ns, linkNS, params)); err != nil {
-				httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
-			}
-			return
+			view = buildEmptyRepoOverviewView(ref, ns, linkNS, params)
+			useEmptyFastPath = true
 		}
 	}
 
-	obs, err := s.collectRepoObservations(ctx, ns, ref, explicitBranch, cohortFilter)
-	if err != nil {
-		if apierrors.IsForbidden(err) {
-			httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", ns), err)
+	if !useEmptyFastPath {
+		obs, err := s.collectRepoObservations(ctx, ns, ref, explicitBranch, cohortFilter)
+		if err != nil {
+			if apierrors.IsForbidden(err) {
+				httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", ns), err)
+				return
+			}
+			httpError(w, http.StatusInternalServerError, "failed to list runs", "k8s list runs failed", err)
 			return
 		}
-		httpError(w, http.StatusInternalServerError, "failed to list runs", "k8s list runs failed", err)
+		view = buildRepoOverviewView(obs, ns, params)
+	}
+
+	if wantJSON {
+		writeDetailJSON(w, view)
 		return
 	}
-
-	view := buildRepoOverviewView(obs, ns, params)
-
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := RenderRepoOverview(w, view); err != nil {
 		httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)

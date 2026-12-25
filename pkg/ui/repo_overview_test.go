@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -2718,5 +2719,173 @@ func TestRepoOverview_UnstartedDeadlineCutoffPreservesPreviousScore(t *testing.T
 	}
 	if strings.Contains(errBody, "suite/unstarted-skipped") || strings.Contains(errBody, "suite/unstarted-historical") {
 		t.Errorf("did not expect unstarted deadline-cutoff evals in errored view")
+	}
+}
+
+func TestRepoOverviewJSONEndpoint(t *testing.T) {
+	floatPtr := func(value float64) *float64 { return &value }
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	repoURL := "https://github.com/gke-labs/kube-agents.git"
+	dottedRepoURL := "https://github.com/gke-labs/k8s.io.git"
+
+	runs := []v1alpha1.Run{
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "base-main-pro", Namespace: "eval-runner",
+				CreationTimestamp: metav1.NewTime(now),
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: "aaaa111111111111"}},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "docs/passing", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 4, SuccessRate: floatPtr(1.0)},
+					{ID: "docs/partial", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 3, SuccessRate: floatPtr(0.75)},
+					{ID: "ops/failing", EvalSet: "ops", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 1, SuccessRate: floatPtr(0.25)},
+					{ID: "ops/errored", EvalSet: "ops", Phase: v1alpha1.EvalPhaseFailed, Message: "sandbox OOM"},
+				},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "base-main-flash", Namespace: "eval-runner",
+				CreationTimestamp: metav1.NewTime(now),
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{Model: "gemini-2.5-flash", Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: "aaaa111111111111"}},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "docs/passing", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 4, SuccessRate: floatPtr(1.0)},
+					{ID: "ops/failing", EvalSet: "ops", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 0, SuccessRate: floatPtr(0.0)},
+				},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "base-main-running", Namespace: "eval-runner",
+				CreationTimestamp: metav1.NewTime(now.Add(time.Minute)),
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			},
+			Spec:   v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: "bbbb222222222222"}},
+			Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "base-release-team-a", Namespace: "team-a",
+				CreationTimestamp: metav1.NewTime(now),
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "release"},
+			},
+			Spec: v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: "cccc333333333333"}},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "docs/broken-link", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 1, SuccessRate: floatPtr(0.25)},
+					{ID: "docs/ok", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 4, SuccessRate: floatPtr(1.0)},
+				},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "base-dotted-main", Namespace: "eval-runner",
+				CreationTimestamp: metav1.NewTime(now),
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			},
+			Spec: v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{URL: dottedRepoURL, Commit: "dddd444444444444"}},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "core/check", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 4, SuccessRate: floatPtr(1.0)},
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithLists(&v1alpha1.RunList{Items: runs}).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+	get := func(path string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		return recorder
+	}
+
+	// HTML advertises alternate .json link preserving query parameters.
+	htmlResp := get("/github.com/gke-labs/kube-agents?model=gemini-2.5-pro")
+	wantTag := `<link rel="alternate" type="application/json" href="/github.com/gke-labs/kube-agents.json?model=gemini-2.5-pro">`
+	if htmlResp.Code != http.StatusOK || !strings.Contains(htmlResp.Body.String(), wantTag) {
+		t.Fatalf("GET HTML status=%d missing %s", htmlResp.Code, wantTag)
+	}
+
+	// Single-model .json returns clean RepoOverviewView JSON without HTML/SVG fields.
+	jsonResp := get("/github.com/gke-labs/kube-agents.json?model=gemini-2.5-pro")
+	rawJSON := jsonResp.Body.String()
+	var view RepoOverviewView
+	if jsonResp.Code != http.StatusOK || jsonResp.Header().Get("Content-Type") != "application/json; charset=utf-8" ||
+		jsonResp.Header().Get("X-Content-Type-Options") != "nosniff" || strings.Contains(rawJSON, "<") ||
+		json.Unmarshal(jsonResp.Body.Bytes(), &view) != nil {
+		t.Fatalf("overview JSON failed: status=%d ct=%q body=%s", jsonResp.Code, jsonResp.Header().Get("Content-Type"), rawJSON)
+	}
+	for _, forbidden := range []string{`"ActiveTab"`, `"OverallSparkline"`, `"Sparkline"`, `"ScoreClass"`, `"StatusPills"`, `"JSONLink"`, `"FailingBarPercent"`} {
+		if strings.Contains(rawJSON, forbidden) {
+			t.Errorf("HTML-only field %s leaked into JSON: %s", forbidden, rawJSON)
+		}
+	}
+	if view.Repo.Name != "kube-agents" || view.Branch != "main" || view.Model != "gemini-2.5-pro" ||
+		view.TrackedEvalsCount != 4 || view.PassingCount != 1 || view.PartialCount != 1 ||
+		view.FailingCount != 1 || view.ErroredCount != 1 || view.InProgressRunsCount != 1 || len(view.Evals) != 4 {
+		t.Fatalf("unexpected overview JSON view: %+v", view)
+	}
+
+	// Query-param filtering works on .json (including non-default namespace).
+	filterQuery := "?branch=release&model=gemini-2.5-pro&evalSet=core&suite=docs&status=failing&q=broken&sort=name&namespace=team-a"
+	filteredJSON := get("/github.com/gke-labs/kube-agents.json" + filterQuery)
+	var filteredView RepoOverviewView
+	if filteredJSON.Code != http.StatusOK || json.Unmarshal(filteredJSON.Body.Bytes(), &filteredView) != nil {
+		t.Fatalf("filtered JSON failed: status=%d body=%s", filteredJSON.Code, filteredJSON.Body.String())
+	}
+	if filteredView.Namespace != "team-a" || filteredView.Branch != "release" || filteredView.ActiveEvalSet != "core" ||
+		filteredView.ActiveSuite != "docs" || filteredView.ActiveStatus != EvalStatusBucketFailing ||
+		filteredView.SearchQuery != "broken" || filteredView.ActiveSort != EvalSortName ||
+		filteredView.ShowingCount != 1 || len(filteredView.Evals) != 1 || filteredView.Evals[0].ID != "docs/broken-link" {
+		t.Fatalf("unexpected filtered overview JSON: %+v", filteredView)
+	}
+
+	// Multi-model comparison mode renders cleanly as JSON.
+	compareJSON := get("/github.com/gke-labs/kube-agents.json")
+	var compareView RepoOverviewView
+	if compareJSON.Code != http.StatusOK || json.Unmarshal(compareJSON.Body.Bytes(), &compareView) != nil || !compareView.IsModelComparison || len(compareView.ModelSummaries) != 2 {
+		t.Fatalf("compare JSON failed: status=%d view=%+v", compareJSON.Code, compareView)
+	}
+
+	// Repository names containing dots remain cleanly handled across HTML and .json.
+	dottedHTML := get("/github.com/gke-labs/k8s.io")
+	if dottedHTML.Code != http.StatusOK || !strings.Contains(dottedHTML.Body.String(), `href="/github.com/gke-labs/k8s.io.json"`) {
+		t.Errorf("dotted repo HTML failed: status=%d", dottedHTML.Code)
+	}
+	var dottedView RepoOverviewView
+	dottedJSON := get("/github.com/gke-labs/k8s.io.json")
+	if dottedJSON.Code != http.StatusOK || json.Unmarshal(dottedJSON.Body.Bytes(), &dottedView) != nil || dottedView.Repo.Name != "k8s.io" || dottedView.TrackedEvalsCount != 1 {
+		t.Fatalf("dotted repo JSON failed: status=%d view=%+v", dottedJSON.Code, dottedView)
+	}
+
+	// Empty repo and invalid paths/namespaces.
+	emptyJSON := get("/github.com/gke-labs/empty-repo.json")
+	var emptyView RepoOverviewView
+	if emptyJSON.Code != http.StatusOK || json.Unmarshal(emptyJSON.Body.Bytes(), &emptyView) != nil || !emptyView.IsEmpty {
+		t.Errorf("empty repo JSON: status=%d view=%+v", emptyJSON.Code, emptyView)
+	}
+	for _, check := range []struct {
+		path string
+		want int
+	}{
+		{"/github.com/gke-labs/.json", http.StatusNotFound},
+		{"/github.com/gke-labs/..json", http.StatusNotFound},
+		{"/github.com/gke-labs/kube-agents.json?namespace=BAD_NS", http.StatusBadRequest},
+	} {
+		if got := get(check.path); got.Code != check.want {
+			t.Errorf("GET %s = %d, want %d", check.path, got.Code, check.want)
+		}
 	}
 }

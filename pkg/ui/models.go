@@ -163,51 +163,51 @@ type RepoOverviewSortOption struct {
 
 // RepoOverviewEvalRow represents a single eval row in the redesigned repository overview table.
 type RepoOverviewEvalRow struct {
-	ID                string
-	EvalLink          string
-	Suite             string
-	SuiteLink         string
-	EvalSet           string
-	EvalSetFilterLink string
-	StatusBucket      EvalStatusBucket
-	HasScore          bool
-	IsErrored         bool
-	ErrorMessage      string
-	Point             float64
-	ScorePercent      string  // e.g. "75.0%" or "—"
-	CIPercent         string  // e.g. "[11.8%, 98.5%]" or ""
-	ScoreClass        string  // "good", "warn", "bad", or "neutral"
-	ScoreWidthPercent float64 // 0..100 for the horizontal progress bar
-	Samples           int
-	HasDelta          bool
-	DeltaValue        float64
-	DeltaStr          string // e.g. "+30.0% [+1.2%, +54.1%]" or "—"
-	DeltaClass        string // "good", "bad", "neutral", or ""
-	Sparkline         SparklineSVG
-	DurationStr       string // e.g. "2m 45s" or "—"
-	HasDuration       bool
-	HasCost           bool
-	CostStr           string // e.g. "$0.04" or "$0.0042" or "—"
-	CostTooltip       string
-	ModelCells        []RepoOverviewModelCell
+	ID                string                  `json:"id"`
+	EvalLink          string                  `json:"evalLink,omitempty"`
+	Suite             string                  `json:"suite,omitempty"`
+	SuiteLink         string                  `json:"suiteLink,omitempty"`
+	EvalSet           string                  `json:"evalSet,omitempty"`
+	EvalSetFilterLink string                  `json:"-"`
+	StatusBucket      EvalStatusBucket        `json:"status,omitempty"`
+	HasScore          bool                    `json:"hasScore,omitempty"`
+	IsErrored         bool                    `json:"isErrored,omitempty"`
+	ErrorMessage      string                  `json:"errorMessage,omitempty"`
+	Point             float64                 `json:"score"`
+	ScorePercent      string                  `json:"scorePercent,omitempty"` // e.g. "75.0%" or "—"
+	CIPercent         string                  `json:"ciPercent,omitempty"`    // e.g. "[11.8%, 98.5%]" or ""
+	ScoreClass        string                  `json:"-"`                      // "good", "warn", "bad", or "neutral"
+	ScoreWidthPercent float64                 `json:"-"`                      // 0..100 for the horizontal progress bar
+	Samples           int                     `json:"samples,omitempty"`
+	HasDelta          bool                    `json:"-"`
+	DeltaValue        float64                 `json:"delta,omitempty"`
+	DeltaStr          string                  `json:"-"` // e.g. "+30.0% [+1.2%, +54.1%]" or "—"
+	DeltaClass        string                  `json:"-"` // "good", "bad", "neutral", or ""
+	Sparkline         SparklineSVG            `json:"-"`
+	DurationStr       string                  `json:"-"` // e.g. "2m 45s" or "—"
+	HasDuration       bool                    `json:"-"`
+	HasCost           bool                    `json:"-"`
+	CostStr           string                  `json:"-"` // e.g. "$0.04" or "$0.0042" or "—"
+	CostTooltip       string                  `json:"-"`
+	ModelCells        []RepoOverviewModelCell `json:"models,omitempty"`
 }
 
 // RepoOverviewModelCell holds one model's latest eval result in the side-by-side model comparison table.
 type RepoOverviewModelCell struct {
-	Model             string
-	EvalLink          string
-	HasScore          bool
-	IsErrored         bool
-	ErrorMessage      string
-	Point             float64
-	ScorePercent      string
-	CIPercent         string
-	ScoreClass        string
-	ScoreWidthPercent float64
-	Samples           int
-	HasCost           bool
-	CostStr           string
-	CostTooltip       string
+	Model             string  `json:"model"`
+	EvalLink          string  `json:"evalLink,omitempty"`
+	HasScore          bool    `json:"hasScore,omitempty"`
+	IsErrored         bool    `json:"isErrored,omitempty"`
+	ErrorMessage      string  `json:"errorMessage,omitempty"`
+	Point             float64 `json:"score"`
+	ScorePercent      string  `json:"scorePercent,omitempty"`
+	CIPercent         string  `json:"ciPercent,omitempty"`
+	ScoreClass        string  `json:"-"`
+	ScoreWidthPercent float64 `json:"-"`
+	Samples           int     `json:"samples,omitempty"`
+	HasCost           bool    `json:"-"`
+	CostStr           string  `json:"-"`
+	CostTooltip       string  `json:"-"`
 }
 
 // RepoOverviewModelColumn describes a model score column in the side-by-side model comparison table.
@@ -219,43 +219,43 @@ type RepoOverviewModelColumn struct {
 
 // OverviewEfficiency holds cost efficiency and median latency metrics for a model or overview.
 type OverviewEfficiency struct {
-	CostRunsCount        int
-	AverageRunCostStr    string
-	HasAverageEvalCost   bool
-	AverageEvalCostUSD   float64
-	AverageEvalCostStr   string
-	CostBarPercent       float64
-	HasCostPerPass       bool
-	CostPerPassUSD       float64
-	CostPerPassStr       string
-	CostPerPassTooltip   string
-	HasMedianLatency     bool
-	MedianLatencyStr     string
-	MedianLatencyTooltip string
+	CostRunsCount        int     `json:"-"`
+	AverageRunCostStr    string  `json:"averageRunCost,omitempty"`
+	HasAverageEvalCost   bool    `json:"-"`
+	AverageEvalCostUSD   float64 `json:"averageEvalCostUSD,omitempty"`
+	AverageEvalCostStr   string  `json:"-"`
+	CostBarPercent       float64 `json:"-"`
+	HasCostPerPass       bool    `json:"-"`
+	CostPerPassUSD       float64 `json:"costPerPassUSD,omitempty"`
+	CostPerPassStr       string  `json:"-"`
+	CostPerPassTooltip   string  `json:"-"`
+	HasMedianLatency     bool    `json:"-"`
+	MedianLatencyStr     string  `json:"medianLatency,omitempty"`
+	MedianLatencyTooltip string  `json:"-"`
 }
 
 // RepoOverviewModelSummary summarizes headline performance for one model in multi-model comparison mode.
 type RepoOverviewModelSummary struct {
-	Model             string
-	Color             string
-	FilterLink        string
-	HasScore          bool
-	ScorePoint        float64
-	ScoreWidthPercent float64
-	IsTopScore        bool
-	IsBestValue       bool
-	ScorePercent      string
-	CIPercent         string
-	ScoreClass        string
-	Samples           int
-	TrackedEvalsCount int
-	CommitShort       string
-	TimeStr           string
-	TimeUTC           string
-	HasCost           bool
-	CostStr           string
-	CostTooltip       string
-	Sparkline         SparklineSVG
+	Model             string       `json:"model"`
+	Color             string       `json:"-"`
+	FilterLink        string       `json:"filterLink,omitempty"`
+	HasScore          bool         `json:"hasScore,omitempty"`
+	ScorePoint        float64      `json:"score"`
+	ScoreWidthPercent float64      `json:"-"`
+	IsTopScore        bool         `json:"isTopScore,omitempty"`
+	IsBestValue       bool         `json:"isBestValue,omitempty"`
+	ScorePercent      string       `json:"scorePercent,omitempty"`
+	CIPercent         string       `json:"ciPercent,omitempty"`
+	ScoreClass        string       `json:"-"`
+	Samples           int          `json:"samples,omitempty"`
+	TrackedEvalsCount int          `json:"trackedEvalsCount,omitempty"`
+	CommitShort       string       `json:"commitShort,omitempty"`
+	TimeStr           string       `json:"-"`
+	TimeUTC           string       `json:"updatedAt,omitempty"`
+	HasCost           bool         `json:"-"`
+	CostStr           string       `json:"cost,omitempty"`
+	CostTooltip       string       `json:"-"`
+	Sparkline         SparklineSVG `json:"-"`
 	OverviewEfficiency
 }
 
@@ -274,86 +274,87 @@ type RepoModelOption struct {
 
 // RepoBranchOption represents a selectable branch in the repository overview header.
 type RepoBranchOption struct {
-	Name   string
-	Link   string
-	Active bool
+	Name   string `json:"name"`
+	Link   string `json:"link,omitempty"`
+	Active bool   `json:"active,omitempty"`
 }
 
-// RepoOverviewView is the view model for the repository overview page (GET /{host}/{owner}/{repo}).
+// RepoOverviewView is the view model for the repository overview page (GET /{host}/{owner}/{repo}) and .json endpoint.
 type RepoOverviewView struct {
-	ActiveTab         NavTab
-	Repo              RepoRef
-	Namespace         string
-	LinkNamespace     string
-	Branch            string
-	ExplicitBranch    string
-	Branches          []RepoBranchOption
-	Model             string
-	ExplicitModel     string
-	HasMultipleModels bool
-	IsModelComparison bool
-	ModelOptions      []RepoModelOption
-	ModelSummaries    []RepoOverviewModelSummary
-	ComparisonModels  []RepoOverviewModelColumn
-	HasModelCost      bool
-	HasModelLatency   bool
-	HasModelPairDelta bool
-	PairDeltaLabel    string
-	PairDeltaTooltip  string
-	Cohort            string
-	IsEmpty           bool
+	ActiveTab         NavTab                     `json:"-"`
+	Repo              RepoRef                    `json:"repo"`
+	Namespace         string                     `json:"namespace,omitempty"`
+	LinkNamespace     string                     `json:"-"`
+	JSONLink          string                     `json:"-"`
+	Branch            string                     `json:"branch,omitempty"`
+	ExplicitBranch    string                     `json:"-"`
+	Branches          []RepoBranchOption         `json:"branches,omitempty"`
+	Model             string                     `json:"model,omitempty"`
+	ExplicitModel     string                     `json:"-"`
+	HasMultipleModels bool                       `json:"hasMultipleModels,omitempty"`
+	IsModelComparison bool                       `json:"isModelComparison,omitempty"`
+	ModelOptions      []RepoModelOption          `json:"-"`
+	ModelSummaries    []RepoOverviewModelSummary `json:"modelSummaries,omitempty"`
+	ComparisonModels  []RepoOverviewModelColumn  `json:"-"`
+	HasModelCost      bool                       `json:"-"`
+	HasModelLatency   bool                       `json:"-"`
+	HasModelPairDelta bool                       `json:"-"`
+	PairDeltaLabel    string                     `json:"pairDeltaLabel,omitempty"`
+	PairDeltaTooltip  string                     `json:"-"`
+	Cohort            string                     `json:"cohort,omitempty"`
+	IsEmpty           bool                       `json:"isEmpty,omitempty"`
 
 	// Hero card
-	HasOverallScore      bool
-	OverallScorePercent  string
-	OverallCIPercent     string
-	OverallScoreClass    string
-	OverallSamples       int
-	OverallSparkline     SparklineSVG
-	CommitsCount         int
-	TrackedEvalsCount    int
-	OverallCommitSHA     string
-	OverallCommitShort   string
-	OverallTimeStr       string
-	OverallTimeUTC       string
-	HasOverallCost       bool
-	OverallCostStr       string
-	OverallCostRunsCount int
-	OverallCostTooltip   string
-	InProgressRunsCount  int
-	InProgressRunsLink   string
+	HasOverallScore      bool         `json:"-"`
+	OverallScorePercent  string       `json:"overallScorePercent,omitempty"`
+	OverallCIPercent     string       `json:"overallCIPercent,omitempty"`
+	OverallScoreClass    string       `json:"-"`
+	OverallSamples       int          `json:"overallSamples,omitempty"`
+	OverallSparkline     SparklineSVG `json:"-"`
+	CommitsCount         int          `json:"commitsCount,omitempty"`
+	TrackedEvalsCount    int          `json:"trackedEvalsCount"`
+	OverallCommitSHA     string       `json:"commit,omitempty"`
+	OverallCommitShort   string       `json:"-"`
+	OverallTimeStr       string       `json:"-"`
+	OverallTimeUTC       string       `json:"updatedAt,omitempty"`
+	HasOverallCost       bool         `json:"-"`
+	OverallCostStr       string       `json:"overallCost,omitempty"`
+	OverallCostRunsCount int          `json:"-"`
+	OverallCostTooltip   string       `json:"-"`
+	InProgressRunsCount  int          `json:"inProgressRunsCount,omitempty"`
+	InProgressRunsLink   string       `json:"inProgressRunsLink,omitempty"`
 	OverviewEfficiency
 
 	// Distribution bar & status breakdown
-	FailingCount      int
-	PartialCount      int
-	PassingCount      int
-	ErroredCount      int
-	FailingBarPercent float64
-	PartialBarPercent float64
-	PassingBarPercent float64
-	ErroredBarPercent float64
-	StatusPills       []RepoOverviewStatusFilter
+	FailingCount      int                        `json:"failingCount"`
+	PartialCount      int                        `json:"partialCount"`
+	PassingCount      int                        `json:"passingCount"`
+	ErroredCount      int                        `json:"erroredCount"`
+	FailingBarPercent float64                    `json:"-"`
+	PartialBarPercent float64                    `json:"-"`
+	PassingBarPercent float64                    `json:"-"`
+	ErroredBarPercent float64                    `json:"-"`
+	StatusPills       []RepoOverviewStatusFilter `json:"-"`
 
 	// Controls
-	EvalSetFilters   []RepoOverviewFilterChip
-	ActiveEvalSet    string
-	SuiteFilters     []RepoOverviewFilterChip
-	ActiveSuite      string
-	StatusFilters    []RepoOverviewStatusFilter
-	ActiveStatus     EvalStatusBucket
-	SearchQuery      string
-	SearchAction     string
-	ClearSearchLink  string
-	SortOptions      []RepoOverviewSortOption
-	ActiveSort       EvalSortOrder
-	HasActiveFilters bool
-	ResetFiltersLink string
-	ShowingCount     int
+	EvalSetFilters   []RepoOverviewFilterChip   `json:"-"`
+	ActiveEvalSet    string                     `json:"activeEvalSet,omitempty"`
+	SuiteFilters     []RepoOverviewFilterChip   `json:"-"`
+	ActiveSuite      string                     `json:"activeSuite,omitempty"`
+	StatusFilters    []RepoOverviewStatusFilter `json:"-"`
+	ActiveStatus     EvalStatusBucket           `json:"activeStatus,omitempty"`
+	SearchQuery      string                     `json:"searchQuery,omitempty"`
+	SearchAction     string                     `json:"-"`
+	ClearSearchLink  string                     `json:"-"`
+	SortOptions      []RepoOverviewSortOption   `json:"-"`
+	ActiveSort       EvalSortOrder              `json:"activeSort,omitempty"`
+	HasActiveFilters bool                       `json:"-"`
+	ResetFiltersLink string                     `json:"-"`
+	ShowingCount     int                        `json:"showingCount"`
 
 	// Eval rows
-	HasEvalCost bool
-	Evals       []RepoOverviewEvalRow
+	HasEvalCost bool                  `json:"-"`
+	Evals       []RepoOverviewEvalRow `json:"evals,omitempty"`
 }
 
 // parseEvalStatusBucket normalizes a status query parameter into a valid EvalStatusBucket.

@@ -387,6 +387,9 @@ const repoOverviewTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ if .Repo.Name }}{{ .Repo.Name }} · {{ end }}Overview · eval-runner</title>
+  {{- if .JSONLink }}
+  <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
+  {{- end }}
   <style>` + baseCSS + `
 .hero-card {
   background: var(--surface);
