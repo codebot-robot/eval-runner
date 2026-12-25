@@ -17,6 +17,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1382,4 +1383,183 @@ func TestSampleTranscript_MultiScorerBreakdown(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSampleTranscript_JSONEndpoint(t *testing.T) {
+	store := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
+	commit := "abcdef1234567890"
+	storeFile := func(runName, evalID, filename string, data []byte) artifacts.StoredArtifact {
+		t.Helper()
+		stored, err := artifacts.StoreArtifact(t.Context(), store, artifacts.RunMetadata{
+			RunName: runName, RunNamespace: "eval-runner", Commit: commit, EvalID: evalID,
+		}, filename, data)
+		if err != nil {
+			t.Fatalf("StoreArtifact(%s/%s): %v", evalID, filename, err)
+		}
+		return stored
+	}
+
+	atifLog := storeFile("sample-run", "harbor/fix_auth", "results.json", []byte(`{
+		"version": 2,
+		"eval": {"task": "harbor/fix_auth", "scorers": [{"name": "reward"}]},
+		"samples": [{
+			"id": "case.1", "target": "All auth tests pass", "error": {"message": "exit status 1"}, "total_time": 12.5,
+			"model_usage": {"gemini-2.5-pro": {"input_tokens": 1200, "output_tokens": 300, "total_tokens": 1500}},
+			"scores": {"reward": {"value": 0.75, "explanation": "partial fix"}, "rubric": {"value": 0.5, "explanation": "missing edge test"}}
+		}]
+	}`))
+	atifData := []byte(`{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
+{"type":"trajectory","trajectory_id":"traj-1","trajectory":{"agent":{"name":"claude-code"}}}
+{"type":"step","trajectory_id":"traj-1","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"Fix auth."}]}}
+{"type":"step","trajectory_id":"traj-1","step":{"step_id":2,"source":"agent","content":[{"type":"reasoning","reasoning":{"text":"Checking auth."}},{"type":"action","action_id":"a1"},{"type":"text","text":"Done."}],"actions":[{"action_id":"a1","type":"tool","name":"bash","canonical":{"type":"shell_command","shell_command":{"command":"go test ./auth","exit_code":0}},"output":[{"type":"text","text":"ok"}]}]}}
+`)
+	atifArtifact := storeFile("sample-run", "harbor/fix_auth", "logs-trajectory.atif.jsonl", atifData)
+	samplesArtifact := storeFile("sample-run", "harbor/fix_auth", "logs-samples.json", []byte(`{"artifact":true}`))
+	reservedLog := storeFile("sample-run", "bench/reserved", "results.json", []byte(`{"version":2,"eval":{"task":"bench/reserved"},"samples":[{"id":"samples","scores":{"reward":{"value":1.0}}}]}`))
+	literalJSONLog := storeFile("sample-run", "bench/literal", "results.json", []byte(`{"version":2,"eval":{"task":"bench/literal"},"samples":[{"id":"samples.json","scores":{"reward":{"value":1.0}}}]}`))
+	corruptLog := storeFile("sample-run", "bench/corrupt", "results.json", []byte(`{not valid json`))
+	legacyLog := storeFile("legacy-run", "legacy/check", "results.json", []byte(`{"version":2,"eval":{"task":"legacy/check"},"samples":[{"id":"s1","total_time":2.0,"scores":{"reward":{"value":1.0}}}]}`))
+
+	repoRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "sample-run", Namespace: "eval-runner"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: commit}, Model: "gemini-2.5-pro"},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID: "harbor/fix_auth", Phase: v1alpha1.EvalPhaseCompleted, LogPath: atifLog.Location, LogHash: atifLog.Hash,
+					Artifacts: []v1alpha1.EvalArtifact{
+						{Name: "trajectory.atif.jsonl", Path: atifArtifact.Location, SizeBytes: int64(len(atifData))},
+						{Name: "samples.json", Path: samplesArtifact.Location, SizeBytes: 17},
+					},
+				},
+				{ID: "bench/reserved", Phase: v1alpha1.EvalPhaseCompleted, LogPath: reservedLog.Location, LogHash: reservedLog.Hash},
+				{ID: "bench/literal", Phase: v1alpha1.EvalPhaseCompleted, LogPath: literalJSONLog.Location, LogHash: literalJSONLog.Hash},
+				{ID: "bench/corrupt", Phase: v1alpha1.EvalPhaseCompleted, LogPath: corruptLog.Location, LogHash: corruptLog.Hash},
+			},
+		},
+	}
+	legacyRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "legacy-run", Namespace: "eval-runner"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: commit}, Model: "gemini-2.5-pro"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: []v1alpha1.EvalStatus{{ID: "legacy/check", Phase: v1alpha1.EvalPhaseCompleted, LogPath: legacyLog.Location, LogHash: legacyLog.Hash}}},
+	}
+
+	server := NewServer(Config{
+		Client:           fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(repoRun, legacyRun).Build(),
+		DefaultNamespace: "eval-runner",
+		ArtifactSink:     store,
+	})
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w
+	}
+	decodeSampleJSON := func(t *testing.T, path string) (SampleTranscriptView, string) {
+		t.Helper()
+		resp := get(path)
+		if resp.Code != http.StatusOK || resp.Header().Get("Content-Type") != "application/json; charset=utf-8" || resp.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("GET %s = %d (ct=%q, nosniff=%q)", path, resp.Code, resp.Header().Get("Content-Type"), resp.Header().Get("X-Content-Type-Options"))
+		}
+		var view SampleTranscriptView
+		if err := json.Unmarshal(resp.Body.Bytes(), &view); err != nil {
+			t.Fatalf("GET %s json.Unmarshal: %v", path, err)
+		}
+		return view, resp.Body.String()
+	}
+
+	basePath := "/github.com/gke-labs/eval-runner/runs/sample-run/evals/" + url.PathEscape("harbor/fix_auth") + "/samples/case.1"
+	view, raw := decodeSampleJSON(t, basePath+".json")
+	for _, forbidden := range []string{
+		`"ActiveTab"`, `"StatusClass"`, `"StatusUpper"`, `"ExpandAll"`, `"ExpandAllLink"`, `"CollapseAllLink"`,
+		`"JSONLink"`, `"OverviewLink"`, `"EvalDetailLink"`, `"RunLink"`, `"SamplesLink"`, `"EscapedEvalID"`,
+		`"EscapedSampleID"`, `"LatencyStr"`, `"TokensStr"`, `"EvalLogsLink"`, `"ArtifactFooter"`, `"Collapsible"`, `"SizeText"`, `"Class"`,
+	} {
+		if strings.Contains(raw, forbidden) {
+			t.Errorf("JSON response leaked UI chrome key %s", forbidden)
+		}
+	}
+	if view.RunName != "sample-run" || view.EvalID != "harbor/fix_auth" || view.SampleID != "case.1" || view.Score != "0.75" || view.Status != "error" || view.Error != "exit status 1" {
+		t.Errorf("unexpected metadata: %+v", view)
+	}
+	if view.LatencySeconds == nil || *view.LatencySeconds != 12.5 || view.Tokens == nil || view.Tokens.Total != 1500 || view.Tokens.Input != 1200 || view.Tokens.Output != 300 {
+		t.Errorf("unexpected latency/tokens: latency=%v tokens=%+v", view.LatencySeconds, view.Tokens)
+	}
+	if view.Target != "All auth tests pass" || view.Explanation != "partial fix" || len(view.Scores) != 2 || !view.Scores[0].Primary || len(view.Rows) != 5 || len(view.Artifacts) != 2 {
+		t.Errorf("unexpected scorers/rows/artifacts: scores=%d rows=%d artifacts=%d", len(view.Scores), len(view.Rows), len(view.Artifacts))
+	}
+
+	// Empty ?sample= still strips .json suffix from the path segment.
+	if got, _ := decodeSampleJSON(t, basePath+".json?sample="); got.SampleID != "case.1" {
+		t.Errorf("empty ?sample= decoded sampleID=%q, want case.1", got.SampleID)
+	}
+
+	// Sample ID "samples" resolves .../samples/samples.json to JSON, while literal "samples.json" stays HTML and serves JSON via .json.json and escape hatches.
+	reservedBase := "/github.com/gke-labs/eval-runner/runs/sample-run/evals/" + url.PathEscape("bench/reserved")
+	if got, _ := decodeSampleJSON(t, reservedBase+"/samples/samples.json"); got.SampleID != "samples" {
+		t.Errorf("samples/samples.json decoded sampleID=%q, want samples", got.SampleID)
+	}
+	literalBase := "/github.com/gke-labs/eval-runner/runs/sample-run/evals/" + url.PathEscape("bench/literal")
+	if resp := get(literalBase + "/samples/samples.json"); resp.Code != http.StatusOK || !strings.HasPrefix(resp.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("literal samples.json HTML: code=%d ct=%q", resp.Code, resp.Header().Get("Content-Type"))
+	}
+	for _, jsonPath := range []string{
+		literalBase + "/samples/samples.json.json",
+		literalBase + "/samples.json?sample=samples.json",
+		"/github.com/gke-labs/eval-runner/runs/sample-run/evals/samples.json?eval=bench/literal&sample=samples.json",
+	} {
+		if got, _ := decodeSampleJSON(t, jsonPath); got.SampleID != "samples.json" {
+			t.Errorf("GET %s decoded sampleID=%q, want samples.json", jsonPath, got.SampleID)
+		}
+	}
+
+	// Legacy routes (unattached 200, escape hatch 200, repo-attached 308), HTML alternate links, and artifacts unaffected.
+	legacyBase := "/runs/eval-runner/legacy-run/evals/" + url.PathEscape("legacy/check") + "/samples/s1"
+	if got, _ := decodeSampleJSON(t, legacyBase+".json"); got.SampleID != "s1" {
+		t.Errorf("legacy .json sampleID=%q, want s1", got.SampleID)
+	}
+	if got, _ := decodeSampleJSON(t, "/runs/eval-runner/legacy-run/evals/samples.json?eval=legacy/check&sample=s1"); got.SampleID != "s1" {
+		t.Errorf("legacy escape hatch sampleID=%q, want s1", got.SampleID)
+	}
+	if resp := get("/runs/eval-runner/sample-run/evals/" + url.PathEscape("harbor/fix_auth") + "/samples/case.1.json"); resp.Code != http.StatusPermanentRedirect || resp.Header().Get("Location") != basePath+".json" {
+		t.Errorf("legacy redirect = %d loc=%q, want 308 %q", resp.Code, resp.Header().Get("Location"), basePath+".json")
+	}
+	for _, htmlPath := range []string{basePath, legacyBase} {
+		resp := get(htmlPath)
+		if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `<link rel="alternate" type="application/json" href="`+htmlPath+`.json">`) || !strings.Contains(resp.Body.String(), `href="`+htmlPath+`.json" style="color:var(--muted)">JSON</a>`) {
+			t.Errorf("GET %s missing alternate/header JSON links (code=%d)", htmlPath, resp.Code)
+		}
+	}
+	artifactPath := "/github.com/gke-labs/eval-runner/runs/sample-run/evals/" + url.PathEscape("harbor/fix_auth") + "/artifacts/samples.json"
+	if resp := get(artifactPath); resp.Code != http.StatusOK || strings.TrimSpace(resp.Body.String()) != `{"artifact":true}` {
+		t.Errorf("artifact samples.json = %d body=%q", resp.Code, resp.Body.String())
+	}
+
+	for _, check := range []struct {
+		path string
+		want int
+	}{
+		{"/github.com/gke-labs/eval-runner/runs/missing/evals/harbor%2Ffix_auth/samples/case.1.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/missing/samples/case.1.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples/missing.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples/.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/bench%2Fcorrupt/samples/s1.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/samples.json?eval=harbor/fix_auth", http.StatusNotFound},
+		{"/runs/BAD_NS/legacy-run/evals/legacy%2Fcheck/samples/s1.json", http.StatusBadRequest},
+		{"/runs/eval-runner/bad..run/evals/legacy%2Fcheck/samples/s1.json", http.StatusBadRequest},
+		{"/github.com/gke-labs/eval-runner/runs/bad..run/evals/harbor%2Ffix_auth/samples/case.1.json", http.StatusBadRequest},
+		{basePath + ".json?namespace=BAD_NS", http.StatusBadRequest},
+	} {
+		if resp := get(check.path); resp.Code != check.want {
+			t.Errorf("GET %s = %d, want %d", check.path, resp.Code, check.want)
+		}
+	}
+
+	noStorageServer := NewServer(Config{Client: fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(repoRun).Build(), DefaultNamespace: "eval-runner"})
+	w := httptest.NewRecorder()
+	noStorageServer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, basePath+".json", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("no-storage GET %s.json = %d, want 503", basePath, w.Code)
+	}
 }

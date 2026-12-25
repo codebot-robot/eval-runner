@@ -2895,6 +2895,9 @@ const sampleTranscriptTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .SampleID }} · {{ .EvalID }} · eval-runner</title>
+  {{- if .JSONLink }}
+  <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
+  {{- end }}
   <style>` + baseCSS + trajectoryCSS + sampleScorersCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
@@ -2914,8 +2917,9 @@ const sampleTranscriptTemplate = `
           <span class="mono">{{ .SampleID }}</span> · <span class="chip chip-{{ .StatusClass }}">{{ .StatusUpper }}</span> · {{ .LatencyStr }} · {{ .TokensStr }} tokens
         </h2>
         <div class="meta mono" style="font-size:12px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px">
-          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span><a href="{{ if .SamplesLink }}{{ .SamplesLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s/evals/%s/samples" .RunName .EscapedEvalID) .LinkNamespace }}{{ end }}" style="color:var(--muted)">All samples</a>{{- if .LogPath }}<span>·</span>{{- end }}{{- end }}
-          {{- if .LogPath }}<span class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</span>{{- end }}
+          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span><a href="{{ if .SamplesLink }}{{ .SamplesLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s/evals/%s/samples" .RunName .EscapedEvalID) .LinkNamespace }}{{ end }}" style="color:var(--muted)">All samples</a>{{- if or .LogPath .JSONLink }}<span>·</span>{{- end }}{{- end }}
+          {{- if .LogPath }}<span class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</span>{{- if .JSONLink }}<span>·</span>{{- end }}{{- end }}
+          {{- if .JSONLink }}<a href="{{ .JSONLink }}" style="color:var(--muted)">JSON</a>{{- end }}
         </div>
       </div>
       {{- if .Error }}

@@ -3710,10 +3710,10 @@ const sampleNotePreviewRunes = 140
 
 // EvalArtifactRow represents an extra diagnostic log or artifact captured for an eval.
 type EvalArtifactRow struct {
-	Name      string
-	SizeBytes int64
-	SizeText  string
-	Link      string
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"sizeBytes,omitempty"`
+	SizeText  string `json:"-"`
+	Link      string `json:"link,omitempty"`
 }
 
 // CanPreview reports whether this artifact has a live endpoint and a text-friendly filename
@@ -3799,12 +3799,12 @@ const (
 
 // TranscriptRowView represents a single rendered transcript entry row.
 type TranscriptRowView struct {
-	Kind        string // "user", "assistant", "tool_call", "tool", "system"
-	Class       string // "", "tool", "bad", "note"
-	Content     string
-	Collapsible bool
-	Preview     string
-	SizeSummary string
+	Kind        string `json:"kind"` // "user", "assistant", "tool_call", "tool", "system", "reasoning"
+	Class       string `json:"-"`    // "", "tool", "bad", "note"
+	Content     string `json:"content"`
+	Collapsible bool   `json:"-"`
+	Preview     string `json:"-"`
+	SizeSummary string `json:"-"`
 }
 
 // NewTranscriptRowView builds a TranscriptRowView, marking large entries as
@@ -3880,53 +3880,57 @@ func FormatByteSize64(byteCount int64) string {
 
 // SampleScorerRow represents a single scorer outcome on the sample transcript page.
 type SampleScorerRow struct {
-	Name        string
-	Score       string
-	Explanation string
-	Primary     bool
+	Name        string `json:"name"`
+	Score       string `json:"score"`
+	Explanation string `json:"explanation,omitempty"`
+	Primary     bool   `json:"primary,omitempty"`
 }
 
-// SampleTranscriptView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples/{sample}.
+// SampleTranscriptView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples/{sample}
+// and its .json endpoint.
 type SampleTranscriptView struct {
-	ActiveTab              NavTab
-	Repo                   RepoRef
-	Namespace              string
-	LinkNamespace          string
-	OverviewLink           string
-	EvalDetailLink         string
-	RunLink                string
-	SamplesLink            string
-	RunName                string
-	EvalID                 string
-	EscapedEvalID          string
-	SampleID               string
-	EscapedSampleID        string
-	Score                  string
-	Scores                 []SampleScorerRow
-	Status                 string // "pass", "fail", "error", "unknown"
-	StatusUpper            string // "PASS", "FAIL", "ERROR", "UNKNOWN"
-	StatusClass            string // "good", "bad", "neutral"
-	Error                  string
-	LatencyStr             string
-	TokensStr              string
-	LogPath                string
-	EvalLogsLink           string
-	Artifacts              []EvalArtifactRow
-	Target                 string // sample target, shown in full as "Pass rule"
-	Explanation            string // scorer explanation, shown in full as "Grader reason"
-	Rows                   []TranscriptRowView
-	ExpandAll              bool
-	ExpandAllLink          string
-	CollapseAllLink        string
-	TotalEvents            int
-	IsEventsTruncated      bool
-	EventsTruncatedMessage string
-	IsTruncatedLog         bool
-	TruncatedMessage       string
-	StorageMessage         string
-	LoadErrorMessage       string
-	ArtifactFooter         string
-	Version                string
+	ActiveTab              NavTab               `json:"-"`
+	Repo                   RepoRef              `json:"-"`
+	Namespace              string               `json:"namespace,omitempty"`
+	LinkNamespace          string               `json:"-"`
+	JSONLink               string               `json:"-"`
+	OverviewLink           string               `json:"-"`
+	EvalDetailLink         string               `json:"-"`
+	RunLink                string               `json:"-"`
+	SamplesLink            string               `json:"-"`
+	RunName                string               `json:"runName"`
+	EvalID                 string               `json:"evalID"`
+	EscapedEvalID          string               `json:"-"`
+	SampleID               string               `json:"sampleID"`
+	EscapedSampleID        string               `json:"-"`
+	Score                  string               `json:"score,omitempty"`
+	Scores                 []SampleScorerRow    `json:"scores,omitempty"`
+	Status                 string               `json:"status,omitempty"` // "pass", "fail", "error", "unknown"
+	StatusUpper            string               `json:"-"`                // "PASS", "FAIL", "ERROR", "UNKNOWN"
+	StatusClass            string               `json:"-"`                // "good", "bad", "neutral"
+	Error                  string               `json:"error,omitempty"`
+	LatencyStr             string               `json:"-"`
+	LatencySeconds         *float64             `json:"latencySeconds,omitempty"`
+	TokensStr              string               `json:"-"`
+	Tokens                 *v1alpha1.EvalTokens `json:"tokens,omitempty"`
+	LogPath                string               `json:"logPath,omitempty"`
+	EvalLogsLink           string               `json:"-"`
+	Artifacts              []EvalArtifactRow    `json:"artifacts,omitempty"`
+	Target                 string               `json:"target,omitempty"`      // sample target, shown in full as "Pass rule"
+	Explanation            string               `json:"explanation,omitempty"` // scorer explanation, shown in full as "Grader reason"
+	Rows                   []TranscriptRowView  `json:"rows,omitempty"`
+	ExpandAll              bool                 `json:"-"`
+	ExpandAllLink          string               `json:"-"`
+	CollapseAllLink        string               `json:"-"`
+	TotalEvents            int                  `json:"totalEvents,omitempty"`
+	IsEventsTruncated      bool                 `json:"isEventsTruncated,omitempty"`
+	EventsTruncatedMessage string               `json:"eventsTruncatedMessage,omitempty"`
+	IsTruncatedLog         bool                 `json:"-"`
+	TruncatedMessage       string               `json:"-"`
+	StorageMessage         string               `json:"-"`
+	LoadErrorMessage       string               `json:"-"`
+	ArtifactFooter         string               `json:"-"`
+	Version                string               `json:"-"`
 }
 
 // NoteRows returns the eval note sections (pass rule and grader reason) as
