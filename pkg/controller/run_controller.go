@@ -6307,8 +6307,8 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 		}
 	}()
 	defer func() {
-		if (res.phase == v1alpha1.EvalPhaseCompleted || res.phase == v1alpha1.EvalPhaseFailed) && len(res.artifacts) == 0 {
-			res.artifacts = r.captureTaskExtraArtifacts(ctx, run, taskID, sbClient)
+		if res.phase == v1alpha1.EvalPhaseCompleted || res.phase == v1alpha1.EvalPhaseFailed {
+			res.artifacts = mergeEvalArtifacts(res.artifacts, r.captureTaskExtraArtifacts(ctx, run, taskID, sbClient))
 		}
 	}()
 
@@ -7392,7 +7392,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	completedResult := r.finalizeSandboxTaskResult(ctx, run, task.ID, sandboxClient, effectiveRange, startTime, effectiveTimeoutSeconds, effectiveResources, agentOutcome, tokensAndCost)
 	appendLoopMessage(&completedResult, agentOutcome)
 	if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-		completedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+		completedResult.artifacts = mergeEvalArtifacts(completedResult.artifacts, r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient))
 	}
 	return finishResult(completedResult)
 }
@@ -7553,6 +7553,16 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 			logger.V(1).Info("failed to extract dataset samples from inspect log", "task", taskID, "error", extractError)
 		}
 	}
+	var ingestedArtifacts []v1alpha1.EvalArtifact
+	if agentOutcome.result == nil {
+		atifArtifact, atifTokens := r.ingestSandboxATIFTrajectory(ctx, run, taskID, sbClient)
+		if atifArtifact != nil {
+			ingestedArtifacts = append(ingestedArtifacts, *atifArtifact)
+		}
+		if effectiveTokensAndCost == nil && atifTokens != nil {
+			effectiveTokensAndCost = r.computeInspectTokensAndCost(run.Spec.Model, atifTokens)
+		}
+	}
 	errorSummary := r.boundErrorSummary(aggregates.ErrorSummary)
 
 	// Step 4: Compute statistics
@@ -7617,6 +7627,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 			errorSummary:    errorSummary,
 			sampleRange:     effRange,
 			possibleSamples: possibleSamples,
+			artifacts:       ingestedArtifacts,
 			timeoutSeconds:  effectiveTimeoutSeconds,
 			resources:       effectiveResources,
 		}
@@ -7637,6 +7648,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 			errorSummary:    errorSummary,
 			logPath:         logPath,
 			logHash:         logHash,
+			artifacts:       ingestedArtifacts,
 			sampleRange:     effRange,
 			possibleSamples: possibleSamples,
 			timeoutSeconds:  effectiveTimeoutSeconds,
@@ -7673,6 +7685,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		errorSummary:    errorSummary,
 		logPath:         logPath,
 		logHash:         logHash,
+		artifacts:       ingestedArtifacts,
 		sampleRange:     effRange,
 	}
 	applyTokensAndCost(&completedResult, effectiveTokensAndCost)
@@ -7894,7 +7907,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 			startTime = task.StartedAt.Time
 		}
 		result := r.finalizeSandboxTaskResult(ctx, run, task.ID, sandboxClient, effectiveRange, startTime, effectiveTimeoutSeconds, effectiveResources, agentPhaseOutcome{}, nil)
-		result.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+		result.artifacts = mergeEvalArtifacts(result.artifacts, r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient))
 		return finishResult(result)
 	case sandboxclient.AsyncTaskNotFound:
 		return infraFailure(fmt.Sprintf("async task %q not found in sandbox", task.ExecutionID))
