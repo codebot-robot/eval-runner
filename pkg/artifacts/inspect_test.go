@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/pkg/stats"
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestParseInspectLog_Binary20_17(t *testing.T) {
@@ -903,6 +904,127 @@ func TestParseInspectSamples(t *testing.T) {
 		}
 		if len(empty) != 0 {
 			t.Errorf("expected 0 samples, got %d", len(empty))
+		}
+	})
+}
+
+func TestParseInspectSamples_PerScorerResults(t *testing.T) {
+	floatPtr := func(value float64) *float64 { return &value }
+
+	t.Run("SingleAndUnscored", func(t *testing.T) {
+		raw := `{
+			"version": 2,
+			"eval": {"task": "docs/readme", "scorers": [{"name": "accuracy"}]},
+			"samples": [
+				{"id": "s1", "scores": {"accuracy": {"value": "C", "explanation": "matched"}}},
+				{"id": "s2"}
+			]
+		}`
+		samples, err := ParseInspectSamples([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseInspectSamples failed: %v", err)
+		}
+		if len(samples) != 2 {
+			t.Fatalf("expected 2 samples, got %d", len(samples))
+		}
+		want := []ParsedInspectScore{
+			{Name: "accuracy", Score: floatPtr(1.0), HasScore: true, ScoreStr: "1.00", Explanation: "matched", Primary: true},
+		}
+		if diff := cmp.Diff(want, samples[0].Scores); diff != "" {
+			t.Errorf("sample 0 Scores mismatch (-want +got):\n%s", diff)
+		}
+		if len(samples[1].Scores) != 0 {
+			t.Errorf("expected no scores for unscored sample, got %+v", samples[1].Scores)
+		}
+	})
+
+	t.Run("MultiScorerOrderingAndExplanations", func(t *testing.T) {
+		raw := `{
+			"version": 2,
+			"eval": {"task": "triage/rubric", "scorers": [{"name": "reward"}]},
+			"samples": [
+				{
+					"id": "s1",
+					"scores": {
+						"safety": {"value": 1.0, "reason": "no policy violations"},
+						"reward": {"value": 0.5, "explanation": {"text": "partial fix"}},
+						"accuracy": {"value": "C", "explanation": "exact match", "reason": "ignored when explanation set"},
+						"notes": {"value": "N/A", "reason": "manual review"}
+					}
+				},
+				{
+					"id": "s2",
+					"scores": {
+						"zeta": {"value": 0.0, "reason": "failed zeta"},
+						"alpha": {"value": 1.0, "explanation": "passed alpha"}
+					}
+				}
+			]
+		}`
+		samples, err := ParseInspectSamples([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseInspectSamples failed: %v", err)
+		}
+		if len(samples) != 2 {
+			t.Fatalf("expected 2 samples, got %d", len(samples))
+		}
+
+		// Primary fields on sample 0 remain driven by "reward".
+		if !samples[0].HasScore || samples[0].Score == nil || *samples[0].Score != 0.5 ||
+			samples[0].ScoreStr != "0.50" || samples[0].Status != "fail" || samples[0].Explanation != "partial fix" {
+			t.Errorf("unexpected primary fields on sample 0: %+v", samples[0])
+		}
+		wantFirst := []ParsedInspectScore{
+			{Name: "reward", Score: floatPtr(0.5), HasScore: true, ScoreStr: "0.50", Explanation: "partial fix", Primary: true},
+			{Name: "accuracy", Score: floatPtr(1.0), HasScore: true, ScoreStr: "1.00", Explanation: "exact match", Primary: false},
+			{Name: "notes", Score: nil, HasScore: false, ScoreStr: "N/A", Explanation: "manual review", Primary: false},
+			{Name: "safety", Score: floatPtr(1.0), HasScore: true, ScoreStr: "1.00", Explanation: "no policy violations", Primary: false},
+		}
+		if diff := cmp.Diff(wantFirst, samples[0].Scores); diff != "" {
+			t.Errorf("sample 0 Scores mismatch (-want +got):\n%s", diff)
+		}
+
+		// Sample 1 lacks declared primary "reward", so alphabetical fallback picks "alpha".
+		if !samples[1].HasScore || samples[1].Score == nil || *samples[1].Score != 1.0 ||
+			samples[1].Status != "pass" || samples[1].Explanation != "passed alpha" {
+			t.Errorf("unexpected primary fields on sample 1: %+v", samples[1])
+		}
+		wantSecond := []ParsedInspectScore{
+			{Name: "alpha", Score: floatPtr(1.0), HasScore: true, ScoreStr: "1.00", Explanation: "passed alpha", Primary: true},
+			{Name: "zeta", Score: floatPtr(0.0), HasScore: true, ScoreStr: "0.00", Explanation: "failed zeta", Primary: false},
+		}
+		if diff := cmp.Diff(wantSecond, samples[1].Scores); diff != "" {
+			t.Errorf("sample 1 Scores mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("HarborRewardJSONRoundTrip", func(t *testing.T) {
+		reward, err := ParseHarborRewardJSON([]byte(`{"safety": 1.0, "accuracy": 0.5, "reward": 0.75}`))
+		if err != nil {
+			t.Fatalf("ParseHarborRewardJSON failed: %v", err)
+		}
+		inspectBytes, err := HarborRewardToInspectLog(reward, "terminal-bench/demo", "google/gemini-2.5-flash")
+		if err != nil {
+			t.Fatalf("HarborRewardToInspectLog failed: %v", err)
+		}
+		samples, err := ParseInspectSamples(inspectBytes)
+		if err != nil {
+			t.Fatalf("ParseInspectSamples failed: %v", err)
+		}
+		if len(samples) != 1 {
+			t.Fatalf("expected 1 sample, got %d", len(samples))
+		}
+		if !samples[0].HasScore || samples[0].Score == nil || *samples[0].Score != 0.75 ||
+			samples[0].ScoreStr != "0.75" || samples[0].Status != "fail" {
+			t.Errorf("unexpected primary fields: %+v", samples[0])
+		}
+		want := []ParsedInspectScore{
+			{Name: "reward", Score: floatPtr(0.75), HasScore: true, ScoreStr: "0.75", Primary: true},
+			{Name: "accuracy", Score: floatPtr(0.5), HasScore: true, ScoreStr: "0.50", Primary: false},
+			{Name: "safety", Score: floatPtr(1.0), HasScore: true, ScoreStr: "1.00", Primary: false},
+		}
+		if diff := cmp.Diff(want, samples[0].Scores); diff != "" {
+			t.Errorf("Harbor Scores mismatch (-want +got):\n%s", diff)
 		}
 	})
 }

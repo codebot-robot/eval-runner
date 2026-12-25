@@ -259,6 +259,16 @@ type InspectSample struct {
 	ModelUsage  map[string]InspectModelUsage  `json:"model_usage,omitempty"`
 }
 
+// ParsedInspectScore captures the parsed result of a single scorer on a sample.
+type ParsedInspectScore struct {
+	Name        string
+	Score       *float64
+	HasScore    bool
+	ScoreStr    string
+	Explanation string
+	Primary     bool
+}
+
 // ParsedInspectSample contains the full parsed details for a sample.
 type ParsedInspectSample struct {
 	ID       string
@@ -273,7 +283,10 @@ type ParsedInspectSample struct {
 	Target string
 	// Explanation is the primary scorer's explanation for this sample's score, falling back
 	// to its "reason" field. It is empty when the scorer recorded neither.
-	Explanation  string
+	Explanation string
+	// Scores lists all per-scorer results recorded on this sample, ordered with the
+	// primary scorer first followed by remaining scorers alphabetically by name.
+	Scores       []ParsedInspectScore
 	Output       string
 	Latency      *float64
 	TotalTokens  int
@@ -987,7 +1000,78 @@ func convertInspectSample(s InspectSample) (ParsedInspectSample, bool) {
 	}, true
 }
 
-// scoreInspectSample evaluates and applies scorer outcome to a ParsedInspectSample.
+func extractScoreExplanation(score InspectSampleScore) string {
+	explanation := strings.TrimSpace(extractStringOrJSON(score.Explanation))
+	if explanation == "" {
+		explanation = strings.TrimSpace(score.Reason)
+	}
+	return explanation
+}
+
+func formatUnparsedScoreValue(raw any) string {
+	switch value := raw.(type) {
+	case float64:
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return "—"
+		}
+	case float32:
+		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+			return "—"
+		}
+	}
+	if formatted := strings.TrimSpace(extractStringOrJSON(raw)); formatted != "" {
+		return formatted
+	}
+	return "—"
+}
+
+func parseSampleScores(scores map[string]InspectSampleScore, primaryScorer string) []ParsedInspectScore {
+	if len(scores) == 0 {
+		return nil
+	}
+
+	names := make([]string, 0, len(scores))
+	for name := range scores {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	selectedPrimary := names[0]
+	if primaryScorer != "" {
+		if _, found := scores[primaryScorer]; found {
+			selectedPrimary = primaryScorer
+		}
+	}
+
+	orderedNames := make([]string, 0, len(names))
+	orderedNames = append(orderedNames, selectedPrimary)
+	for _, name := range names {
+		if name != selectedPrimary {
+			orderedNames = append(orderedNames, name)
+		}
+	}
+
+	parsed := make([]ParsedInspectScore, 0, len(orderedNames))
+	for _, name := range orderedNames {
+		rawScore := scores[name]
+		entry := ParsedInspectScore{
+			Name:        name,
+			Explanation: extractScoreExplanation(rawScore),
+			Primary:     name == selectedPrimary,
+		}
+		if scoreValue, valid := ScoreToFloat(rawScore.Value); valid {
+			entry.Score = &scoreValue
+			entry.HasScore = true
+			entry.ScoreStr = fmt.Sprintf("%.2f", scoreValue)
+		} else {
+			entry.ScoreStr = formatUnparsedScoreValue(rawScore.Value)
+		}
+		parsed = append(parsed, entry)
+	}
+	return parsed
+}
+
+// scoreInspectSample evaluates and applies scorer outcomes to a ParsedInspectSample.
 func scoreInspectSample(sample *ParsedInspectSample, scores map[string]InspectSampleScore, primaryScorer string) {
 	var score *float64
 	var hasScore bool
@@ -995,21 +1079,21 @@ func scoreInspectSample(sample *ParsedInspectSample, scores map[string]InspectSa
 	status := "unknown"
 	explanation := ""
 
-	if targetScore, found := selectPrimaryScore(scores, primaryScorer); found {
-		if scoreVal, valid := ScoreToFloat(targetScore.Value); valid {
-			score = &scoreVal
+	parsedScores := parseSampleScores(scores, primaryScorer)
+	if len(parsedScores) > 0 {
+		primary := parsedScores[0]
+		if primary.HasScore && primary.Score != nil {
+			scoreValue := *primary.Score
+			score = &scoreValue
 			hasScore = true
-			scoreStr = fmt.Sprintf("%.2f", scoreVal)
-			if scoreVal >= 1.0 {
+			scoreStr = primary.ScoreStr
+			if scoreValue >= 1.0 {
 				status = "pass"
 			} else {
 				status = "fail"
 			}
 		}
-		explanation = strings.TrimSpace(extractStringOrJSON(targetScore.Explanation))
-		if explanation == "" {
-			explanation = strings.TrimSpace(targetScore.Reason)
-		}
+		explanation = primary.Explanation
 	}
 	if sample.Error != "" {
 		status = "error"
@@ -1020,6 +1104,7 @@ func scoreInspectSample(sample *ParsedInspectSample, scores map[string]InspectSa
 	sample.ScoreStr = scoreStr
 	sample.Status = status
 	sample.Explanation = explanation
+	sample.Scores = parsedScores
 }
 
 // ExtractInspectTokens parses raw Inspect log JSON bytes and returns token usage breakdown if present.
