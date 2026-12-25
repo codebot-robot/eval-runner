@@ -609,7 +609,7 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 			return nil
 		}
 
-		// Fill in only changed refs: NO Repository() and NO full /pulls list!
+		// Fill in changed refs, refreshing open PR state when a tracked branch advances.
 		return s.syncFillIn(ctx, f, ref, repoCfg, cloneURL, diff, storedBranches, storedCRs, seenReemitGeneration)
 	}
 
@@ -744,8 +744,15 @@ func (s *Syncer) syncFillIn(
 
 	// 1. Process branch changes
 	emittedBranches := make(map[string]bool)
-	for _, b := range append(diff.NewBranches, diff.UpdatedBranches...) {
+	trackedBranchAdvanced := false
+	changedBranches := make([]forge.Branch, 0, len(diff.NewBranches)+len(diff.UpdatedBranches))
+	changedBranches = append(changedBranches, diff.NewBranches...)
+	changedBranches = append(changedBranches, diff.UpdatedBranches...)
+	for _, b := range changedBranches {
 		emittedBranches[b.Name] = true
+		if branchIsTracked(repoCfg, b.Name) {
+			trackedBranchAdvanced = true
+		}
 		commit, err := s.fetchCommitIfUnknown(ctx, f, ref, b.SHA)
 		if err != nil {
 			recordError(ref, "fetch_commit")
@@ -796,6 +803,7 @@ func (s *Syncer) syncFillIn(
 	// 2. Process PR changes via single PullRequest fetch
 	prGetter, _ := f.(PullRequestGetter)
 	var updatedCRs []forge.ChangeRequest
+	handledPRs := make(map[int]bool)
 
 	for _, num := range diff.OpenedPRs {
 		var cr *forge.ChangeRequest
@@ -809,6 +817,7 @@ func (s *Syncer) syncFillIn(
 			return fmt.Errorf("fetch PR #%d for %s: %w", num, ref.String(), err)
 		}
 		if cr != nil {
+			handledPRs[num] = true
 			updatedCRs = append(updatedCRs, *cr)
 			if cr.Head.SHA != "" {
 				c, cErr := s.fetchCommitIfUnknown(ctx, f, ref, cr.Head.SHA)
@@ -839,6 +848,7 @@ func (s *Syncer) syncFillIn(
 			return fmt.Errorf("fetch PR #%d for %s: %w", num, ref.String(), err)
 		}
 		if cr != nil {
+			handledPRs[num] = true
 			updatedCRs = append(updatedCRs, *cr)
 			if cr.Head.SHA != "" {
 				c, cErr := s.fetchCommitIfUnknown(ctx, f, ref, cr.Head.SHA)
@@ -896,6 +906,7 @@ func (s *Syncer) syncFillIn(
 	for _, num := range diff.ClosedPRs {
 		for _, cr := range storedCRs {
 			if cr.Number == num {
+				handledPRs[num] = true
 				closedCR := cr
 				closedCR.State = "closed"
 				updatedCRs = append(updatedCRs, closedCR)
@@ -905,6 +916,24 @@ func (s *Syncer) syncFillIn(
 				})
 				break
 			}
+		}
+	}
+
+	if repoCfg.PullRequestsEnabled() && trackedBranchAdvanced {
+		var openStoredCRs []forge.ChangeRequest
+		for _, cr := range storedCRs {
+			if isCROpen(cr) && !handledPRs[cr.Number] {
+				openStoredCRs = append(openStoredCRs, cr)
+			}
+		}
+		if len(openStoredCRs) > 0 {
+			refreshedCRs, refreshedCommits, refreshedEvents, err := s.refreshOpenPRs(ctx, f, prGetter, ref, cloneURL, openStoredCRs, handledPRs)
+			if err != nil {
+				return err
+			}
+			updatedCRs = append(updatedCRs, refreshedCRs...)
+			newCommits = append(newCommits, refreshedCommits...)
+			events = append(events, refreshedEvents...)
 		}
 	}
 
@@ -949,6 +978,131 @@ func (s *Syncer) syncFillIn(
 
 	SyncsTotal.WithLabelValues(ref.String(), "success").Inc()
 	return nil
+}
+
+// refreshOpenPRs queries open PRs when a tracked branch advances during a fill-in tick.
+// GitHub retains refs/pull/<N>/head after merge or close, so DiffRefs cannot detect closed
+// PRs on its own. Reconciling all non-handled PRs from ChangeRequests also keeps stored open
+// PR state (such as draft transitions or reopens without a SHA change) aligned with the
+// /pulls?state=open ETag committed by syncFillIn.
+func (s *Syncer) refreshOpenPRs(
+	ctx context.Context,
+	f forge.Forge,
+	prGetter PullRequestGetter,
+	ref forge.RepoRef,
+	cloneURL string,
+	openStoredCRs []forge.ChangeRequest,
+	handledPRs map[int]bool,
+) ([]forge.ChangeRequest, []*forge.Commit, []consumer.Event, error) {
+	openCRs, err := f.ChangeRequests(ctx, ref)
+	if err != nil {
+		recordError(ref, "change_requests")
+		s.clearPendingSyncs(f, ref)
+		return nil, nil, nil, fmt.Errorf("get change requests for %s: %w", ref.String(), err)
+	}
+
+	storedOpenByNumber := make(map[int]forge.ChangeRequest, len(openStoredCRs))
+	for _, cr := range openStoredCRs {
+		storedOpenByNumber[cr.Number] = cr
+	}
+
+	var refreshedCRs []forge.ChangeRequest
+	var refreshedCommits []*forge.Commit
+	var refreshedEvents []consumer.Event
+	seenInResponse := make(map[int]bool, len(openCRs))
+
+	for _, cr := range openCRs {
+		if handledPRs[cr.Number] {
+			continue
+		}
+		seenInResponse[cr.Number] = true
+		prevCR, hadPrev := storedOpenByNumber[cr.Number]
+		if isCROpen(cr) {
+			if cr.Head.SHA != "" {
+				commit, commitErr := s.fetchCommitIfUnknown(ctx, f, ref, cr.Head.SHA)
+				if commitErr != nil {
+					recordError(ref, "fetch_commit")
+					s.log("syncer: failed to fetch commit %s for PR #%d in %s: %v", cr.Head.SHA, cr.Number, ref.String(), commitErr)
+				} else if commit != nil {
+					refreshedCommits = append(refreshedCommits, commit)
+				}
+			}
+			refreshedCRs = append(refreshedCRs, cr)
+			if !hadPrev {
+				refreshedEvents = append(refreshedEvents, consumer.ChangeOpenedEvent{
+					Repo:              ref,
+					Change:            cr,
+					CandidateCloneURL: candidateCloneURL(cr, cloneURL),
+					BaselineCloneURL:  cloneURL,
+				})
+			} else if prevCR.Head.SHA != cr.Head.SHA || !draftEqual(prevCR.Draft, cr.Draft) {
+				refreshedEvents = append(refreshedEvents, consumer.ChangeUpdatedEvent{
+					Repo:              ref,
+					OldHeadSHA:        prevCR.Head.SHA,
+					Change:            cr,
+					CandidateCloneURL: candidateCloneURL(cr, cloneURL),
+					BaselineCloneURL:  cloneURL,
+				})
+			}
+		} else if hadPrev {
+			closedCR := normalizeClosedCR(cr, prevCR)
+			refreshedCRs = append(refreshedCRs, closedCR)
+			refreshedEvents = append(refreshedEvents, consumer.ChangeClosedEvent{
+				Repo:   ref,
+				Change: closedCR,
+			})
+		}
+	}
+
+	sort.Slice(openStoredCRs, func(i, j int) bool {
+		return openStoredCRs[i].Number < openStoredCRs[j].Number
+	})
+	for _, storedCR := range openStoredCRs {
+		if seenInResponse[storedCR.Number] {
+			continue
+		}
+		closedCR := storedCR
+		closedCR.State = "closed"
+		if prGetter != nil {
+			fetchedCR, fetchErr := prGetter.PullRequest(ctx, ref, storedCR.Number)
+			if fetchErr != nil {
+				if !errors.Is(fetchErr, forge.ErrNotFound) && !errors.Is(fetchErr, forge.ErrUnsupported) {
+					recordError(ref, "fetch_pr")
+					s.clearPendingSyncs(f, ref)
+					return nil, nil, nil, fmt.Errorf("fetch PR #%d for %s: %w", storedCR.Number, ref.String(), fetchErr)
+				}
+			} else if fetchedCR != nil {
+				if isCROpen(*fetchedCR) {
+					continue
+				}
+				closedCR = *fetchedCR
+			}
+		}
+		closedCR = normalizeClosedCR(closedCR, storedCR)
+		refreshedCRs = append(refreshedCRs, closedCR)
+		refreshedEvents = append(refreshedEvents, consumer.ChangeClosedEvent{
+			Repo:   ref,
+			Change: closedCR,
+		})
+	}
+
+	return refreshedCRs, refreshedCommits, refreshedEvents, nil
+}
+
+func normalizeClosedCR(closedCR, storedCR forge.ChangeRequest) forge.ChangeRequest {
+	if closedCR.Number == 0 {
+		closedCR.Number = storedCR.Number
+	}
+	if closedCR.ID == "" {
+		closedCR.ID = storedCR.ID
+	}
+	if closedCR.Head.SHA == "" {
+		closedCR.Head.SHA = storedCR.Head.SHA
+	}
+	if closedCR.State == "" {
+		closedCR.State = "closed"
+	}
+	return closedCR
 }
 
 func (s *Syncer) syncFullReconcile(
