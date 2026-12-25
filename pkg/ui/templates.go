@@ -2854,6 +2854,17 @@ const evalSamplesListTemplate = `
 </html>
 `
 
+const sampleScorersCSS = `
+.scorers-section { margin: 16px 24px 0; padding: 12px 16px; background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; }
+.scorers-table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.scorers-table th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--canvas); }
+.scorers-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.scorers-table tbody tr:last-child td { border-bottom: none; }
+.scorer-name, .scorer-score { white-space: nowrap; }
+.scorer-primary-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-family: var(--sans); font-size: 11px; font-weight: 600; background: var(--indigo-soft); color: var(--indigo); }
+.scorer-explanation { font-family: var(--mono); font-size: 12px; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+`
+
 const sampleTranscriptTemplate = `
 <!doctype html>
 <html lang="en">
@@ -2861,7 +2872,7 @@ const sampleTranscriptTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .SampleID }} · {{ .EvalID }} · eval-runner</title>
-  <style>` + baseCSS + trajectoryCSS + `</style>
+  <style>` + baseCSS + trajectoryCSS + sampleScorersCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
 
@@ -2922,6 +2933,32 @@ const sampleTranscriptTemplate = `
         <strong>Log Truncated:</strong> {{ .TruncatedMessage }}
       </div>
       {{ else }}
+
+      {{- if gt (len .Scores) 1 }}
+      <section class="scorers-section" id="scorers">
+        <div class="artifacts-header">
+          <h3 class="artifacts-title">Scorers</h3>
+        </div>
+        <table class="scorers-table">
+          <thead>
+            <tr>
+              <th>Scorer</th>
+              <th>Score</th>
+              <th>Explanation</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{- range .Scores }}
+            <tr>
+              <td class="mono scorer-name">{{ .Name }}{{- if .Primary }}<span class="scorer-primary-badge">primary</span>{{- end }}</td>
+              <td class="num scorer-score">{{ .Score }}</td>
+              <td class="scorer-explanation">{{ if .Explanation }}{{ .Explanation }}{{ else }}—{{ end }}</td>
+            </tr>
+            {{- end }}
+          </tbody>
+        </table>
+      </section>
+      {{- end }}
 
       {{- if .HasCollapsibleRows }}
       <div class="transcript-toolbar">

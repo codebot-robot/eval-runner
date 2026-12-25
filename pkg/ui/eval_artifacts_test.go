@@ -1271,3 +1271,115 @@ func TestServerSampleTranscript_ATIFTrajectory(t *testing.T) {
 		}
 	})
 }
+
+func TestSampleTranscript_MultiScorerBreakdown(t *testing.T) {
+	store := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
+	oversizedExplanation := strings.Repeat("a", maxTranscriptFieldBytes+256)
+	resultsJSON := []byte(fmt.Sprintf(`{
+		"version": 2,
+		"eval": {"task": "bench/multi", "scorers": [{"name": "reward"}]},
+		"samples": [
+			{
+				"id": "s-multi",
+				"scores": {
+					"rubric": {"value": 0.5, "explanation": %q},
+					"reward": {"value": 0.75, "explanation": "partial <script>alert(1)</script> fix"},
+					"accuracy": {"value": "C"}
+				},
+				"messages": [{"role": "user", "content": "solve task"}]
+			},
+			{
+				"id": "s-single",
+				"scores": {
+					"reward": {"value": 1.0, "explanation": "all tests passed"}
+				},
+				"messages": [{"role": "user", "content": "solve single"}]
+			}
+		]
+	}`, oversizedExplanation))
+
+	meta := artifacts.RunMetadata{
+		RunName:      "scorer-run",
+		RunNamespace: "eval-runner",
+		Commit:       "deadbeef",
+		EvalID:       "bench/multi",
+	}
+	stored, err := artifacts.StoreArtifact(t.Context(), store, meta, "results.json", resultsJSON)
+	if err != nil {
+		t.Fatalf("StoreArtifact failed: %v", err)
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "scorer-run", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "deadbeef"},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "bench/multi", Phase: v1alpha1.EvalPhaseCompleted, LogPath: stored.Location, LogHash: stored.Hash},
+			},
+		},
+	}
+
+	server := NewServer(Config{
+		Client:           fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(run).Build(),
+		DefaultNamespace: "eval-runner",
+		ArtifactSink:     store,
+	})
+
+	t.Run("MultiScorerSampleRendersBreakdownTable", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/scorer-run/evals/bench%2Fmulti/samples/s-multi", nil)
+		resp := httptest.NewRecorder()
+		server.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body = %s", resp.Code, resp.Body.String())
+		}
+		body := resp.Body.String()
+		for _, want := range []string{
+			`<section class="scorers-section" id="scorers">`,
+			`<table class="scorers-table">`,
+			`reward<span class="scorer-primary-badge">primary</span>`,
+			`<td class="num scorer-score">0.75</td>`,
+			`partial &lt;script&gt;alert(1)&lt;/script&gt; fix`,
+			`<td class="mono scorer-name">accuracy</td>`,
+			`<td class="num scorer-score">1.00</td>`,
+			`<td class="scorer-explanation">—</td>`,
+			`<td class="mono scorer-name">rubric</td>`,
+			`<td class="num scorer-score">0.50</td>`,
+			fmt.Sprintf("... [truncated, %d bytes total]", len(oversizedExplanation)),
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("expected multi-scorer page to contain %q", want)
+			}
+		}
+		if strings.Contains(body, "<script>alert(1)</script>") {
+			t.Errorf("found unescaped <script> tag in multi-scorer page")
+		}
+		rewardIndex := strings.Index(body, `reward<span class="scorer-primary-badge">primary</span>`)
+		accuracyIndex := strings.Index(body, `<td class="mono scorer-name">accuracy</td>`)
+		rubricIndex := strings.Index(body, `<td class="mono scorer-name">rubric</td>`)
+		if !(rewardIndex >= 0 && accuracyIndex > rewardIndex && rubricIndex > accuracyIndex) {
+			t.Errorf("expected scorer order reward (primary) -> accuracy -> rubric, got indices %d, %d, %d", rewardIndex, accuracyIndex, rubricIndex)
+		}
+	})
+
+	t.Run("SingleScorerSampleOmitsBreakdownTable", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/scorer-run/evals/bench%2Fmulti/samples/s-single", nil)
+		resp := httptest.NewRecorder()
+		server.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body = %s", resp.Code, resp.Body.String())
+		}
+		body := resp.Body.String()
+		if !strings.Contains(body, "all tests passed") {
+			t.Errorf("expected single-scorer page to retain grader reason")
+		}
+		for _, unwanted := range []string{`id="scorers"`, `<table class="scorers-table">`} {
+			if strings.Contains(body, unwanted) {
+				t.Errorf("expected single-scorer page not to render %q", unwanted)
+			}
+		}
+	})
+}

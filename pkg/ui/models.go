@@ -3878,6 +3878,14 @@ func FormatByteSize64(byteCount int64) string {
 	}
 }
 
+// SampleScorerRow represents a single scorer outcome on the sample transcript page.
+type SampleScorerRow struct {
+	Name        string
+	Score       string
+	Explanation string
+	Primary     bool
+}
+
 // SampleTranscriptView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples/{sample}.
 type SampleTranscriptView struct {
 	ActiveTab              NavTab
@@ -3894,6 +3902,7 @@ type SampleTranscriptView struct {
 	SampleID               string
 	EscapedSampleID        string
 	Score                  string
+	Scores                 []SampleScorerRow
 	Status                 string // "pass", "fail", "error", "unknown"
 	StatusUpper            string // "PASS", "FAIL", "ERROR", "UNKNOWN"
 	StatusClass            string // "good", "bad", "neutral"
