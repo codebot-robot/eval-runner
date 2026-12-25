@@ -357,6 +357,7 @@ type RepoOverviewView struct {
 	ShowingCount     int                        `json:"showingCount"`
 
 	EvalSetCompareLink string
+	ModelCompareLink   string `json:"-"`
 
 	// Eval rows
 	HasEvalCost bool                  `json:"-"`
