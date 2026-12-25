@@ -3284,9 +3284,10 @@ func applyTaskSetTaskStartUpdates(status *v1alpha1.RunStatus, updates map[string
 }
 
 type slotAllocationPlan struct {
-	standaloneSlots     int
-	standaloneKindSlots int
-	taskSetBootOrder    []string
+	standaloneSlots      int
+	standalonePlainSlots int
+	standaloneKindSlots  int
+	taskSetBootOrder     []string
 }
 
 func desiredAdditionalTaskSetSandboxes(
@@ -3351,23 +3352,20 @@ func desiredAdditionalTaskSetSandboxes(
 func (r *RunReconciler) planSlotAllocations(
 	run *v1alpha1.Run,
 	plan *evalSetPlan,
-	availableSlots int,
-	availableKindSlots int,
+	budget evalSlotBudget,
 	evalAffinity map[string]string,
 ) slotAllocationPlan {
-	if availableSlots <= 0 {
+	if budget.totalSlots <= 0 {
 		return slotAllocationPlan{}
 	}
-	if availableKindSlots < 0 {
-		availableKindSlots = 0
-	}
-	if availableKindSlots > availableSlots {
-		availableKindSlots = availableSlots
-	}
+	remainingSlots := budget.totalSlots
+	remainingPlainSlots := min(max(budget.plainSlots, 0), remainingSlots)
+	remainingKindSlots := min(max(budget.kindSlots, 0), remainingSlots)
 	if !plan.hasPooledTasks() {
 		return slotAllocationPlan{
-			standaloneSlots:     availableSlots,
-			standaloneKindSlots: availableKindSlots,
+			standaloneSlots:      remainingSlots,
+			standalonePlainSlots: remainingPlainSlots,
+			standaloneKindSlots:  remainingKindSlots,
 		}
 	}
 
@@ -3403,8 +3401,6 @@ func (r *RunReconciler) planSlotAllocations(
 	}
 
 	var taskSetBootOrder []string
-	remainingSlots := availableSlots
-	remainingKindSlots := availableKindSlots
 
 	// Phase 1: Give every 0-active ready taskSet its first sandbox before
 	// allocating standalone tasks or scaling any taskSet past 1.
@@ -3421,6 +3417,11 @@ func (r *RunReconciler) planSlotAllocations(
 				continue
 			}
 			remainingKindSlots--
+		} else {
+			if remainingPlainSlots <= 0 {
+				continue
+			}
+			remainingPlainSlots--
 		}
 		taskSetBootOrder = append(taskSetBootOrder, candidate.name)
 		candidate.effectiveActive++
@@ -3442,6 +3443,7 @@ func (r *RunReconciler) planSlotAllocations(
 	}
 	readyStandaloneEvals = r.rankPendingEvals(run, readyStandaloneEvals, plan.manifestTasksByID, evalAffinity, false)
 	standaloneSlots := 0
+	standalonePlainSlots := 0
 	standaloneKindSlots := 0
 	for _, task := range readyStandaloneEvals {
 		if remainingSlots <= 0 {
@@ -3453,6 +3455,12 @@ func (r *RunReconciler) planSlotAllocations(
 			}
 			standaloneKindSlots++
 			remainingKindSlots--
+		} else {
+			if remainingPlainSlots <= 0 {
+				continue
+			}
+			standalonePlainSlots++
+			remainingPlainSlots--
 		}
 		standaloneSlots++
 		remainingSlots--
@@ -3468,6 +3476,9 @@ func (r *RunReconciler) planSlotAllocations(
 				continue
 			}
 			if candidate.requiresKind && remainingKindSlots <= 0 {
+				continue
+			}
+			if !candidate.requiresKind && remainingPlainSlots <= 0 {
 				continue
 			}
 			if minEffective < 0 || candidate.effectiveActive < minEffective {
@@ -3492,6 +3503,11 @@ func (r *RunReconciler) planSlotAllocations(
 					continue
 				}
 				remainingKindSlots--
+			} else {
+				if remainingPlainSlots <= 0 {
+					continue
+				}
+				remainingPlainSlots--
 			}
 			taskSetBootOrder = append(taskSetBootOrder, candidate.name)
 			candidate.effectiveActive++
@@ -3505,9 +3521,10 @@ func (r *RunReconciler) planSlotAllocations(
 	}
 
 	return slotAllocationPlan{
-		standaloneSlots:     standaloneSlots,
-		standaloneKindSlots: standaloneKindSlots,
-		taskSetBootOrder:    taskSetBootOrder,
+		standaloneSlots:      standaloneSlots,
+		standalonePlainSlots: standalonePlainSlots,
+		standaloneKindSlots:  standaloneKindSlots,
+		taskSetBootOrder:     taskSetBootOrder,
 	}
 }
 
@@ -3588,7 +3605,7 @@ func (r *RunReconciler) adoptParkedEvalSetSandboxes(
 	if availableSlots <= 0 || !plan.hasPooledTasks() {
 		return 0, nil
 	}
-	desiredOrder := r.planSlotAllocations(run, plan, availableSlots, availableSlots, nil).taskSetBootOrder
+	desiredOrder := r.planSlotAllocations(run, plan, fullEvalSlotBudget(availableSlots), nil).taskSetBootOrder
 	fingerprintsByEvalSet, wantedFingerprints := make(map[string]string), make(map[string]bool)
 	for _, evalSetName := range desiredOrder {
 		if _, computed := fingerprintsByEvalSet[evalSetName]; computed {
