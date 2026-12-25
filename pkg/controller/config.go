@@ -915,6 +915,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"goproxyServicePortalEnabled", resolved.ServicePortal.GoproxyServicePortalEnabled,
 		"registryServicePortalEnabled", resolved.ServicePortal.RegistryServicePortalEnabled,
 		"registryServicePortalStorageSize", resolved.ServicePortal.RegistryServicePortalStorageSize,
+		"registryServicePortalGCInterval", resolved.ServicePortal.RegistryServicePortalGCInterval,
 		"httpCacheServicePortalEnabled", resolved.ServicePortal.HTTPCacheServicePortalEnabled,
 		"ociCacheServicePortalEnabled", resolved.ServicePortal.OCICacheServicePortalEnabled,
 		"servicePortalsNamespace", resolved.ServicePortal.ServicePortalsNamespace,

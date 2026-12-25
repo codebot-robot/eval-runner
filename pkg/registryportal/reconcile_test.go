@@ -146,6 +146,28 @@ func TestReconcileRepoRegistry_CreatesAndChecksReadiness(t *testing.T) {
 	if service.ResourceVersion != serviceResourceVersion {
 		t.Errorf("Service ResourceVersion changed on idempotent reconcile: %s -> %s", serviceResourceVersion, service.ResourceVersion)
 	}
+
+	// Patching LastGCAtAnnotation is preserved across subsequent reconciles without triggering another update.
+	const gcTimestamp = "2026-12-25T18:00:00Z"
+	patch := client.MergeFrom(deployment.DeepCopy())
+	deployment.Spec.Template.Annotations[LastGCAtAnnotation] = gcTimestamp
+	if err := kubeClient.Patch(ctx, &deployment, patch); err != nil {
+		t.Fatalf("patch LastGCAtAnnotation: %v", err)
+	}
+	resourceVersionBefore := deployment.ResourceVersion
+	if _, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, DefaultStorageSize, logr.Discard()); err != nil {
+		t.Fatalf("ReconcileRepoRegistry after GC annotation patch: %v", err)
+	}
+	if err := kubeClient.Get(ctx, key, &deployment); err != nil {
+		t.Fatalf("get Deployment after GC annotation reconcile: %v", err)
+	}
+	if got := deployment.Spec.Template.Annotations[LastGCAtAnnotation]; got != gcTimestamp {
+		t.Fatalf("LastGCAtAnnotation = %q, want %q", got, gcTimestamp)
+	}
+	if deployment.Spec.Template.Annotations[RepoKeyAnnotation] != repoKey || deployment.ResourceVersion != resourceVersionBefore {
+		t.Errorf("reconcile modified Deployment unexpectedly: repoKey=%q resourceVersion=%s->%s",
+			deployment.Spec.Template.Annotations[RepoKeyAnnotation], resourceVersionBefore, deployment.ResourceVersion)
+	}
 }
 
 func TestReconcileRepoRegistry_MonotonicPVCGrowth(t *testing.T) {

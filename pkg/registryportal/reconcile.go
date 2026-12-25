@@ -64,12 +64,16 @@ func ReconcileRepoRegistry(
 	if err := retry.OnError(retry.DefaultRetry, isConflictOrAlreadyExists, func() error {
 		actualDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: effectiveNamespace}}
 		result, reconcileErr := controllerutil.CreateOrUpdate(ctx, kubeClient, actualDeployment, func() error {
+			lastGCAt := actualDeployment.Spec.Template.Annotations[LastGCAtAnnotation]
 			actualDeployment.Labels = mergeMaps(actualDeployment.Labels, desiredDeployment.Labels)
 			actualDeployment.Annotations = mergeMaps(actualDeployment.Annotations, desiredDeployment.Annotations)
 			actualDeployment.Spec.Replicas = desiredDeployment.Spec.Replicas
 			actualDeployment.Spec.Strategy = desiredDeployment.Spec.Strategy
 			actualDeployment.Spec.Selector = desiredDeployment.Spec.Selector
-			actualDeployment.Spec.Template = desiredDeployment.Spec.Template
+			actualDeployment.Spec.Template = *desiredDeployment.Spec.Template.DeepCopy()
+			if lastGCAt != "" {
+				actualDeployment.Spec.Template.Annotations[LastGCAtAnnotation] = lastGCAt
+			}
 			return nil
 		})
 		if reconcileErr == nil {

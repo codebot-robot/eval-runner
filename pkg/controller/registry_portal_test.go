@@ -18,6 +18,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
@@ -261,5 +262,98 @@ func TestNeedsRegistry_DockerResource(t *testing.T) {
 	}
 	if !evalSetNeedsRegistry(nil, v1alpha1.ManifestEvalSet{Name: "compose-suite", Resources: dockerResources}) {
 		t.Errorf("expected evalSetNeedsRegistry to return true for docker evalSet")
+	}
+}
+
+func TestRegistryGCRunnable_IdlePruneRolloutAndActiveSkip(t *testing.T) {
+	const namespace, idleRepo, racingRepo, pendingRepo, runningRepo = "custom-portals", "gke-labs_idle-repo", "gke-labs_racing-repo", "gke-labs_pending-repo", "gke-labs_running-repo"
+	newRun := func(name, repo string, phase v1alpha1.RunPhase) *v1alpha1.Run {
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner", Labels: map[string]string{consumer.LabelTargetRepo: repo}},
+			Status:     v1alpha1.RunStatus{Phase: phase},
+		}
+	}
+	unmanagedDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "other-portal", Namespace: namespace, Labels: map[string]string{"app": "other-portal"}}}
+	objects := []client.Object{
+		unmanagedDeployment,
+		newRun("completed-run", idleRepo, v1alpha1.RunPhaseCompleted),
+		newRun("pending-run", pendingRepo, v1alpha1.RunPhasePending),
+		newRun("running-run", runningRepo, v1alpha1.RunPhaseRunning),
+	}
+	readyCache := map[repoRegistryCacheKey]struct{}{}
+	for _, repoKey := range []string{idleRepo, racingRepo, pendingRepo, runningRepo} {
+		objects = append(objects, registryportal.RenderDeployment(repoKey, namespace))
+		readyCache[repoRegistryCacheKey{namespace: namespace, repoKey: repoKey, storageSize: registryportal.DefaultStorageSize}] = struct{}{}
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(setupScheme(t)).WithStatusSubresource(&v1alpha1.Run{}, &appsv1.Deployment{}).WithObjects(objects...).Build()
+
+	fixedNow := time.Date(2026, 12, 25, 18, 30, 0, 0, time.UTC)
+	reconciler := &RunReconciler{
+		Client: kubeClient,
+		Now:    func() time.Time { return fixedNow },
+		Config: ClusterConfig{ServicePortal: ServicePortalOptions{CachingServicePortalOptions: CachingServicePortalOptions{
+			RegistryServicePortalEnabled:     true,
+			RegistryServicePortalStorageSize: registryportal.DefaultStorageSize,
+			RegistryServicePortalGCInterval:  DefaultRegistryServicePortalGCInterval,
+			ServicePortalsNamespace:          namespace,
+		}}},
+		readyRepoRegistries: readyCache,
+	}
+
+	prunedURLs := map[string]bool{}
+	var capturedOptions registryportal.PruneOptions
+	runnable := &RegistryGCRunnable{
+		Reconciler: reconciler,
+		PruneRegistry: func(ctx context.Context, registryURL string, options registryportal.PruneOptions) (registryportal.PruneSummary, error) {
+			prunedURLs[registryURL], capturedOptions = true, options
+			if registryURL == registryportal.BackendURL(racingRepo, namespace) {
+				if err := kubeClient.Create(ctx, newRun("mid-prune-run", racingRepo, v1alpha1.RunPhasePending)); err != nil {
+					return registryportal.PruneSummary{}, err
+				}
+			}
+			return registryportal.PruneSummary{RepositoriesScanned: 1, TagsScanned: 5, ManifestsDeleted: 2}, nil
+		},
+	}
+	if !runnable.NeedLeaderElection() {
+		t.Fatalf("expected NeedLeaderElection() = true")
+	}
+	if err := runnable.RunOnce(t.Context()); err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if len(prunedURLs) != 2 || !prunedURLs[registryportal.BackendURL(idleRepo, namespace)] || !prunedURLs[registryportal.BackendURL(racingRepo, namespace)] {
+		t.Fatalf("prunedURLs = %v, want only idle and racing repos", prunedURLs)
+	}
+	if capturedOptions.KeepRecent != DefaultRegistryServicePortalPruneKeepRecent || capturedOptions.MaxAge != DefaultRegistryServicePortalPruneMaxAge {
+		t.Errorf("prune options = (%d, %s), want (%d, %s)", capturedOptions.KeepRecent, capturedOptions.MaxAge, DefaultRegistryServicePortalPruneKeepRecent, DefaultRegistryServicePortalPruneMaxAge)
+	}
+
+	for name, wantAnnotation := range map[string]string{
+		registryportal.ServiceName(idleRepo):    fixedNow.Format(time.RFC3339),
+		registryportal.ServiceName(racingRepo):  "",
+		registryportal.ServiceName(pendingRepo): "",
+		registryportal.ServiceName(runningRepo): "",
+		unmanagedDeployment.Name:                "",
+	} {
+		var deployment appsv1.Deployment
+		if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &deployment); err != nil {
+			t.Fatalf("get Deployment %s: %v", name, err)
+		}
+		if got := deployment.Spec.Template.Annotations[registryportal.LastGCAtAnnotation]; got != wantAnnotation {
+			t.Errorf("Deployment %s LastGCAtAnnotation = %q, want %q", name, got, wantAnnotation)
+		}
+	}
+	for repoKey, wantCached := range map[string]bool{idleRepo: false, racingRepo: true, pendingRepo: true, runningRepo: true} {
+		_, cached := reconciler.readyRepoRegistries[repoRegistryCacheKey{namespace: namespace, repoKey: repoKey, storageSize: registryportal.DefaultStorageSize}]
+		if cached != wantCached {
+			t.Errorf("readyRepoRegistries[%q] = %v, want %v", repoKey, cached, wantCached)
+		}
+	}
+
+	clear(prunedURLs)
+	disabledConfig := reconciler.Config
+	disabledConfig.ServicePortal.RegistryServicePortalGCInterval = 0
+	reconciler.UpdateConfig(disabledConfig)
+	if err := runnable.RunOnce(t.Context()); err != nil || len(prunedURLs) != 0 {
+		t.Errorf("interval=0: err=%v prunedURLs=%v, want nil and empty", err, prunedURLs)
 	}
 }

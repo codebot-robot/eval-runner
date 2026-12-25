@@ -62,6 +62,9 @@ const (
 	// RepoKeyAnnotation records the canonical repository key on per-repository registry resources.
 	RepoKeyAnnotation = "evalrunner.gke-labs.dev/repo-key"
 
+	// LastGCAtAnnotation records the timestamp of the last idle GC rollout on the registry pod template.
+	LastGCAtAnnotation = "evalrunner.gke-labs.dev/last-gc-at"
+
 	serviceNamePrefix = "registry-"
 	maxDNSLabelLength = 63
 )

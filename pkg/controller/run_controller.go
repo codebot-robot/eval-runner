@@ -353,8 +353,9 @@ type RunReconciler struct {
 
 	readWritesMutex sync.Mutex
 
-	readyRepoRegistriesMu sync.Mutex
-	readyRepoRegistries   map[repoRegistryCacheKey]struct{}
+	readyRepoRegistriesMu  sync.Mutex
+	readyRepoRegistries    map[repoRegistryCacheKey]struct{}
+	registryGCRearmChannel chan struct{}
 
 	gcpTokenSourceMu     sync.Mutex
 	cachedGCPTokenSource oauth2.TokenSource
@@ -1115,12 +1116,21 @@ func (r *RunReconciler) UpdateConfig(cfg ClusterConfig) {
 	registryConfigChanged := r.Config.ServicePortal.RegistryServicePortalEnabled != cfg.ServicePortal.RegistryServicePortalEnabled ||
 		r.Config.ServicePortal.EffectiveServicePortalsNamespace() != cfg.ServicePortal.EffectiveServicePortalsNamespace() ||
 		r.Config.ServicePortal.EffectiveRegistryServicePortalStorageSize() != cfg.ServicePortal.EffectiveRegistryServicePortalStorageSize()
+	registryGCConfigChanged := r.Config.ServicePortal.RegistryServicePortalEnabled != cfg.ServicePortal.RegistryServicePortalEnabled ||
+		r.Config.ServicePortal.RegistryServicePortalGCInterval != cfg.ServicePortal.RegistryServicePortalGCInterval
 	poolConfigChanged := !slices.Equal(r.Config.GCPProjectPool, cfg.GCPProjectPool) ||
 		!slices.Equal(r.Config.GKEClusterPool, cfg.GKEClusterPool)
 	r.Config = cfg
+	rearmChannel := r.registryGCRearmChannel
 	r.cfgMu.Unlock()
 	if registryConfigChanged {
 		r.resetReadyRepoRegistries()
+	}
+	if registryGCConfigChanged && rearmChannel != nil {
+		select {
+		case rearmChannel <- struct{}{}:
+		default:
+		}
 	}
 	if poolConfigChanged {
 		r.resetPooledResourcesSynced()
@@ -8661,6 +8671,9 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Reconciler: r,
 	}); err != nil {
 		return fmt.Errorf("failed to add branch-head backfill runnable: %w", err)
+	}
+	if err := mgr.Add(&RegistryGCRunnable{Reconciler: r}); err != nil {
+		return fmt.Errorf("failed to add registry GC runnable: %w", err)
 	}
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: runControllerMaxConcurrentReconciles})
