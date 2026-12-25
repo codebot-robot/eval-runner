@@ -2895,10 +2895,13 @@ const sampleTranscriptTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .SampleID }} · {{ .EvalID }} · eval-runner</title>
+  {{- if .MarkdownLink }}
+  <link rel="alternate" type="text/markdown" href="{{ .MarkdownLink }}">
+  {{- end }}
   {{- if .JSONLink }}
   <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
   {{- end }}
-  <style>` + baseCSS + trajectoryCSS + sampleScorersCSS + `</style>
+  <style>` + baseCSS + trajectoryCSS + sampleScorersCSS + copyMarkdownCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
 
@@ -2917,8 +2920,9 @@ const sampleTranscriptTemplate = `
           <span class="mono">{{ .SampleID }}</span> · <span class="chip chip-{{ .StatusClass }}">{{ .StatusUpper }}</span> · {{ .LatencyStr }} · {{ .TokensStr }} tokens
         </h2>
         <div class="meta mono" style="font-size:12px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px">
-          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span><a href="{{ if .SamplesLink }}{{ .SamplesLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s/evals/%s/samples" .RunName .EscapedEvalID) .LinkNamespace }}{{ end }}" style="color:var(--muted)">All samples</a>{{- if or .LogPath .JSONLink }}<span>·</span>{{- end }}{{- end }}
-          {{- if .LogPath }}<span class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</span>{{- if .JSONLink }}<span>·</span>{{- end }}{{- end }}
+          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span><a href="{{ if .SamplesLink }}{{ .SamplesLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s/evals/%s/samples" .RunName .EscapedEvalID) .LinkNamespace }}{{ end }}" style="color:var(--muted)">All samples</a>{{- if or .LogPath .MarkdownLink .JSONLink }}<span>·</span>{{- end }}{{- end }}
+          {{- if .LogPath }}<span class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</span>{{- if or .MarkdownLink .JSONLink }}<span>·</span>{{- end }}{{- end }}
+          {{- if .MarkdownLink }}{{ template "copy_markdown_button" .MarkdownLink }}<a href="{{ .MarkdownLink }}" style="color:var(--muted)">Markdown</a>{{- if .JSONLink }}<span>·</span>{{- end }}{{- end }}
           {{- if .JSONLink }}<a href="{{ .JSONLink }}" style="color:var(--muted)">JSON</a>{{- end }}
         </div>
       </div>
@@ -3062,6 +3066,8 @@ const sampleTranscriptTemplate = `
       </div>
     </div>
   </main>
+  {{- if .MarkdownLink }}{{ template "copy_markdown_script" . }}
+  {{- end }}
 </body>
 </html>
 `
