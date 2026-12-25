@@ -180,6 +180,12 @@ func runUISmoke(t *testing.T, harness *Harness, runName string, requireSamples b
 
 	// 6. Follow the first samples href from the run page, then the first sample href.
 	followUISampleHops(t, baseURL, string(bodyRun), runURL, requireSamples)
+
+	// 7. Verify eval-runner-ui configured controller-runtime logging (no unset-logger warning).
+	uiLogs := harness.runCmd("kubectl", "logs", "-n", "eval-runner", "deployment/eval-runner-ui")
+	if strings.Contains(uiLogs, "log.SetLogger(...) was never called") {
+		t.Errorf("eval-runner-ui logs contain unset controller-runtime logger warning:\n%s", uiLogs)
+	}
 }
 
 // followUISampleHops follows the first samples href from the run detail page and then the
