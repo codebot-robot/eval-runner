@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -30,6 +31,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge"
+	"github.com/gke-labs/eval-runner/pkg/stats"
 	"github.com/gke-labs/eval-runner/pkg/ui"
 )
 
@@ -476,16 +478,78 @@ func PlannedSamples(run *v1alpha1.Run) int {
 	return limit * tasks
 }
 
-// taskLabelCounts builds the comma-separated per-label count string:
-// "N improved, M unchanged, K regressed, J inconclusive" from comp.Status.Tasks,
-// omitting zero buckets. Returns "" if comp is nil, tasks is empty, or all counts are zero.
-func taskLabelCounts(comp *v1alpha1.Comparison) string {
-	if comp == nil || len(comp.Status.Evals) == 0 {
-		return ""
+// MaxCheckRunTitleBytes is GitHub's maximum length for a check run output title.
+const MaxCheckRunTitleBytes = 255
+
+func boundCheckRunTitle(title string) string {
+	if len(title) <= MaxCheckRunTitleBytes {
+		return title
 	}
-	var numImproved, numUnchanged, numRegressed, numInconclusive int
-	for _, task := range comp.Status.Evals {
-		switch task.Label {
+	limit := MaxCheckRunTitleBytes - len("...")
+	end := 0
+	for i := range title {
+		if i > limit {
+			break
+		}
+		end = i
+	}
+	return title[:end] + "..."
+}
+
+// candidateRunProgress returns completed/total eval progress counts from candidateRun's summary or status evals.
+func candidateRunProgress(candidateRun *v1alpha1.Run) (int, int, bool) {
+	if candidateRun == nil {
+		return 0, 0, false
+	}
+	if candidateRun.Status.Summary != nil {
+		if completedText, totalText, found := strings.Cut(strings.TrimSpace(candidateRun.Status.Summary.Evals), "/"); found {
+			done, doneErr := strconv.Atoi(strings.TrimSpace(completedText))
+			totalCount, totalErr := strconv.Atoi(strings.TrimSpace(totalText))
+			if doneErr == nil && totalErr == nil && done >= 0 && totalCount > 0 {
+				return done, totalCount, true
+			}
+		}
+		if candidateRun.Status.Summary.EvalsTotal > 0 && candidateRun.Status.Summary.EvalsCompleted >= 0 {
+			return candidateRun.Status.Summary.EvalsCompleted, candidateRun.Status.Summary.EvalsTotal, true
+		}
+	}
+	completed := 0
+	hasPhase := false
+	for _, eval := range candidateRun.Status.Evals {
+		if eval.Phase != "" {
+			hasPhase = true
+		}
+		if eval.Phase == v1alpha1.EvalPhaseCompleted || eval.Phase == v1alpha1.EvalPhaseFailed || eval.Phase == v1alpha1.EvalPhaseSkipped {
+			completed++
+		}
+	}
+	return completed, len(candidateRun.Status.Evals), hasPhase && len(candidateRun.Status.Evals) > 0
+}
+
+// taskLabelCounts builds the comma-separated per-label count string for a completed Comparison,
+// surfacing candidate-only/new eval pass/fail counts and explicit regression status when new evals ran.
+func taskLabelCounts(comp *v1alpha1.Comparison, baselineRun, candidateRun *v1alpha1.Run) (string, bool) {
+	if comp == nil {
+		return "", false
+	}
+	rows := ui.ComparisonRowsWithRuns(comp, baselineRun, candidateRun, ui.RepoRef{}, "")
+	if len(rows) == 0 {
+		return "", false
+	}
+	var newPassed, newFailed, newCompleted, numImproved, numUnchanged, numRegressed, numInconclusive int
+	for _, row := range rows {
+		if row.CandidateOnly {
+			switch row.CandidateOutcome {
+			case stats.CandidateOnlyOutcomePassed:
+				newPassed++
+			case stats.CandidateOnlyOutcomeFailed, stats.CandidateOnlyOutcomePartial:
+				newFailed++
+			case stats.CandidateOnlyOutcomeCompleted:
+				newCompleted++
+			}
+			continue
+		}
+		switch v1alpha1.ComparisonEvalLabel(row.Label) {
 		case v1alpha1.ComparisonEvalLabelImproved:
 			numImproved++
 		case v1alpha1.ComparisonEvalLabelUnchanged:
@@ -496,23 +560,34 @@ func taskLabelCounts(comp *v1alpha1.Comparison) string {
 			numInconclusive++
 		}
 	}
+
+	hasNewEvals := newPassed+newFailed+newCompleted > 0
 	var parts []string
-	if numImproved > 0 {
-		parts = append(parts, fmt.Sprintf("%d improved", numImproved))
+	appendCount := func(count int, label string) {
+		if count > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", count, label))
+		}
 	}
-	if numUnchanged > 0 {
-		parts = append(parts, fmt.Sprintf("%d unchanged", numUnchanged))
+	if hasNewEvals {
+		appendCount(newPassed, "new passed")
+		appendCount(newFailed, "new failed")
+		appendCount(newCompleted, "new completed")
+		if numRegressed > 0 {
+			appendCount(numRegressed, "regressed")
+		} else if numImproved+numUnchanged+numInconclusive > 0 {
+			parts = append(parts, "0 regressions")
+		}
 	}
-	if numRegressed > 0 {
-		parts = append(parts, fmt.Sprintf("%d regressed", numRegressed))
+	appendCount(numImproved, "improved")
+	appendCount(numUnchanged, "unchanged")
+	if !hasNewEvals {
+		appendCount(numRegressed, "regressed")
 	}
-	if numInconclusive > 0 {
-		parts = append(parts, fmt.Sprintf("%d inconclusive", numInconclusive))
-	}
+	appendCount(numInconclusive, "inconclusive")
 	if len(parts) == 0 {
-		return ""
+		return "", false
 	}
-	return strings.Join(parts, ", ")
+	return strings.Join(parts, ", "), hasNewEvals
 }
 
 // CheckRunStateForComparison maps a Comparison and its candidate/baseline Runs
@@ -562,13 +637,17 @@ func CheckRunStateForComparison(comp *v1alpha1.Comparison, baseRun, candRun *v1a
 		} else {
 			state.Conclusion = "neutral"
 		}
-		state.Title = headline
+		state.Title = boundCheckRunTitle(headline)
 		state.Summary = headline
 		state.Actions = []CheckRunAction{ActionRerunCand, ActionRerunBase}
 		return state
 	}
 
-	counts := taskLabelCounts(comp)
+	var counts string
+	var hasNewEvals, hasRunningProgress bool
+	if comp.Status.Verdict != v1alpha1.ComparisonVerdictRunning && comp.Status.Verdict != "" {
+		counts, hasNewEvals = taskLabelCounts(comp, baseRun, candRun)
+	}
 
 	switch comp.Status.Verdict {
 	case v1alpha1.ComparisonVerdictImproved:
@@ -627,10 +706,25 @@ func CheckRunStateForComparison(comp *v1alpha1.Comparison, baseRun, candRun *v1a
 		if candRun != nil && candRun.Status.Summary != nil {
 			candSamples = candRun.Status.Summary.TotalSamples
 		}
+		evalCompleted, evalTotal, hasEvalProgress := candidateRunProgress(candRun)
+		candidatePlanned := PlannedSamples(candRun)
 
-		if candSamples > 0 {
+		if isReRunningForNewHead(comp, candRun) && candSamples == 0 && evalCompleted == 0 {
+			sha := headSHA
+			if len(sha) > 7 {
+				sha = sha[:7]
+			}
+			if sha != "" {
+				state.Title = fmt.Sprintf("re-running for %s", sha)
+			} else {
+				state.Title = "running"
+			}
+		} else if hasEvalProgress && (candSamples == 0 || candidatePlanned <= evalTotal) {
+			state.Title = fmt.Sprintf("running %d/%d", evalCompleted, evalTotal)
+			hasRunningProgress = true
+		} else if candSamples > 0 {
 			completed := candSamples
-			total := PlannedSamples(candRun)
+			total := candidatePlanned
 			if baseRun != nil {
 				if baseRun.Status.Summary != nil {
 					completed += baseRun.Status.Summary.TotalSamples
@@ -642,30 +736,24 @@ func CheckRunStateForComparison(comp *v1alpha1.Comparison, baseRun, candRun *v1a
 			} else {
 				state.Title = fmt.Sprintf("running · %d samples", completed)
 			}
-		} else if isReRunningForNewHead(comp, candRun) {
-			sha := ""
-			if comp.Spec.PullRequest != nil {
-				sha = comp.Spec.PullRequest.HeadSHA
-			}
-			if sha == "" && candRun != nil {
-				sha = candRun.Spec.Repo.Commit
-			}
-			if len(sha) > 7 {
-				sha = sha[:7]
-			}
-			if sha != "" {
-				state.Title = fmt.Sprintf("re-running for %s", sha)
-			} else {
-				state.Title = "running"
-			}
+			hasRunningProgress = true
 		} else {
 			state.Title = "running"
 		}
 		state.Summary = state.Title
 	}
 
+	state.Title = boundCheckRunTitle(state.Title)
+
 	if comp.Status.Message != "" {
-		state.Summary = EscapeCell(comp.Status.Message)
+		escapedMessage := EscapeCell(comp.Status.Message)
+		if hasRunningProgress && comp.Status.Message == "Runs are still executing" {
+			// Keep the live progress title instead of generic boilerplate.
+		} else if (hasRunningProgress || hasNewEvals) && escapedMessage != state.Title {
+			state.Summary = state.Title + "\n\n" + escapedMessage
+		} else {
+			state.Summary = escapedMessage
+		}
 	}
 
 	var budgetLine string
