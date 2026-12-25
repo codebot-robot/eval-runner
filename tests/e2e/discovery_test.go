@@ -518,7 +518,7 @@ spec:
 					t.Errorf("Expected samplesDone 1 for %s, got %d", expectedTaskID, task.SamplesDone)
 				}
 				if task.MeanScore == nil || *task.MeanScore != 1.0 {
-					t.Errorf("Expected meanScore 1.0 for %s, got %v", expectedTaskID, task.MeanScore)
+					t.Errorf("Expected meanScore 1.0 for %s, got %s", expectedTaskID, formatMeanScore(task.MeanScore))
 				}
 			}
 
@@ -629,7 +629,7 @@ spec:
 				t.Errorf("Expected samplesDone 1 for %s, got %d", task.ID, task.SamplesDone)
 			}
 			if task.MeanScore == nil || *task.MeanScore != 1.0 {
-				t.Errorf("Expected meanScore 1.0 for %s, got %v", task.ID, task.MeanScore)
+				t.Errorf("Expected meanScore 1.0 for %s, got %s", task.ID, formatMeanScore(task.MeanScore))
 			}
 			if task.Resources == nil || task.Resources.Limits == nil {
 				t.Fatalf("Expected task.Resources.Limits for %s to be populated", task.ID)
@@ -695,7 +695,7 @@ spec:
 				t.Errorf("Expected 1 success for solve task, got %d", solveTask.Successes)
 			}
 			if solveTask.MeanScore == nil || *solveTask.MeanScore != 1.0 {
-				t.Errorf("Expected meanScore 1.0 for solve task, got %v", solveTask.MeanScore)
+				t.Errorf("Expected meanScore 1.0 for solve task, got %s", formatMeanScore(solveTask.MeanScore))
 			}
 			var sessionClient client.Client
 			if solveTask.SessionName == "" {
@@ -760,7 +760,7 @@ spec:
 				t.Errorf("Expected 0 successes for failing verify with noop model, got %d", noopTask.Successes)
 			}
 			if noopTask.MeanScore == nil || *noopTask.MeanScore != 0.0 {
-				t.Errorf("Expected meanScore 0.0 for failing verify with noop model, got %v", noopTask.MeanScore)
+				t.Errorf("Expected meanScore 0.0 for failing verify with noop model, got %s", formatMeanScore(noopTask.MeanScore))
 			}
 			if noopTask.SessionName != "" && sessionClient != nil {
 				var noopSession v1alpha1.Session
@@ -946,4 +946,11 @@ func runGitRemoteSmoke(t *testing.T, harness *Harness, sandboxNamespace string) 
 	if !foundMain {
 		t.Errorf("expected branches to return 'main', got %+v", branches)
 	}
+}
+
+func formatMeanScore(score *float64) string {
+	if score == nil {
+		return "<nil>"
+	}
+	return fmt.Sprint(*score)
 }
