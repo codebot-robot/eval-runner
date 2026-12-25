@@ -240,6 +240,8 @@ type RepoObservations struct {
 	Suites              map[string][]string // suiteName -> sorted scored evalIDs
 	SortedSuites        []string
 	MatchedSeries       []seriesRun
+	activeEvalIDs       map[string]bool
+	allByCommit         map[string]map[string][]EvalObservation // evalID -> commitSHA -> observations across all historical evals
 }
 
 // EvalScore holds computed scores and deltas for a single eval.
@@ -509,6 +511,7 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 	inProgressRuns := collectRunningBaselineRuns(runs, ref, resolvedBranch, cohort)
 	matched := collectSeries(runs, ref, resolvedBranch, cohort)
 	availableModels := collectAvailableModels(matched)
+	activeEvalIDs := resolveActiveEvalIDs(matched)
 
 	return buildRepoObservationsFromSeries(
 		ref,
@@ -523,11 +526,12 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 		hasArtifactStorage,
 		totalRuns,
 		matched,
+		activeEvalIDs,
 	)
 }
 
 // forModel returns a RepoObservations scoped exclusively to runs matching model while preserving
-// branch, available models, and repository metadata. No additional Kubernetes List is performed.
+// branch, available models, active eval set, and repository metadata. No additional Kubernetes List is performed.
 func (obs *RepoObservations) forModel(model string) *RepoObservations {
 	trimmedModel := strings.TrimSpace(model)
 	if obs == nil || trimmedModel == "" {
@@ -561,7 +565,40 @@ func (obs *RepoObservations) forModel(model string) *RepoObservations {
 		obs.hasArtifactStorage,
 		obs.TotalRuns,
 		filteredMatched,
+		obs.activeEvalIDs,
 	)
+}
+
+// resolveActiveEvalIDs determines the branch's active eval set from the newest commit that has
+// at least one full unfiltered baseline Run (len(Spec.Evals) == 0 && Spec.EvalSubset == nil)
+// with populated Status.Evals. Returns nil when no such commit exists so callers keep all
+// observed evals unfiltered.
+func resolveActiveEvalIDs(matched []seriesRun) map[string]bool {
+	orderedCommits := collectSeriesCommits(matched)
+	for i := len(orderedCommits) - 1; i >= 0; i-- {
+		commitSHA := orderedCommits[i].SHA
+		var active map[string]bool
+		for _, entry := range matched {
+			run := entry.run
+			if run == nil || len(run.Spec.Evals) > 0 || run.Spec.EvalSubset != nil || runCommitSHA(run) != commitSHA {
+				continue
+			}
+			for j := range run.Status.Evals {
+				evalID := run.Status.Evals[j].ID
+				if evalID == "" {
+					continue
+				}
+				if active == nil {
+					active = make(map[string]bool)
+				}
+				active[evalID] = true
+			}
+		}
+		if len(active) > 0 {
+			return active
+		}
+	}
+	return nil
 }
 
 func collectSeriesCommits(seriesRuns []seriesRun) []CommitEntry {
@@ -597,9 +634,11 @@ func buildRepoObservationsFromSeries(
 	hasArtifactStorage bool,
 	totalRuns int,
 	matched []seriesRun,
+	activeEvalIDs map[string]bool,
 ) *RepoObservations {
 	orderedCommits := collectSeriesCommits(matched)
 
+	allByCommit := make(map[string]map[string][]EvalObservation)
 	byCommit := make(map[string]map[string][]EvalObservation)
 	byEval := make(map[string][]EvalObservation)
 	errorsByCommit := make(map[string]map[string][]EvalErrorObservation)
@@ -622,6 +661,7 @@ func buildRepoObservationsFromSeries(
 				continue
 			}
 
+			isActive := len(activeEvalIDs) == 0 || activeEvalIDs[evalStatus.ID]
 			samples, successes, meanScore, scored, errored := extractEvalObservationCounts(*evalStatus)
 			durationSeconds, hasDuration := evalDurationSeconds(*evalStatus)
 
@@ -666,6 +706,15 @@ func buildRepoObservationsFromSeries(
 					SamplesLink:     samplesLink,
 				}
 
+				if allByCommit[evalStatus.ID] == nil {
+					allByCommit[evalStatus.ID] = make(map[string][]EvalObservation)
+				}
+				allByCommit[evalStatus.ID][commit] = append(allByCommit[evalStatus.ID][commit], obs)
+
+				if !isActive {
+					continue
+				}
+
 				if byCommit[evalStatus.ID] == nil {
 					byCommit[evalStatus.ID] = make(map[string][]EvalObservation)
 				}
@@ -682,7 +731,7 @@ func buildRepoObservationsFromSeries(
 					suitesMap[suite] = make(map[string]bool)
 				}
 				suitesMap[suite][evalStatus.ID] = true
-			} else if errored {
+			} else if errored && isActive {
 				errorObservation := EvalErrorObservation{
 					RunName:         run.Name,
 					Run:             run,
@@ -752,6 +801,8 @@ func buildRepoObservationsFromSeries(
 		Suites:              suites,
 		SortedSuites:        sortedSuites,
 		MatchedSeries:       matched,
+		activeEvalIDs:       activeEvalIDs,
+		allByCommit:         allByCommit,
 	}
 }
 
@@ -1120,6 +1171,10 @@ func (obs *RepoObservations) SuiteSparklineItems(suiteName string, sparklineComm
 
 // OverallSparklineItems generates series items pooled across all evals over the given sparkline commits.
 func (obs *RepoObservations) OverallSparklineItems(sparklineCommits []CommitEntry) []SeriesItem {
+	byCommit := obs.allByCommit
+	if byCommit == nil {
+		byCommit = obs.ByCommit
+	}
 	var items []SeriesItem
 	for _, commit := range sparklineCommits {
 		item := SeriesItem{
@@ -1128,7 +1183,7 @@ func (obs *RepoObservations) OverallSparklineItems(sparklineCommits []CommitEntr
 			CommitTime:     commit.CommitTime,
 		}
 		var commitObservations []EvalObservation
-		for _, obsList := range obs.ByCommit {
+		for _, obsList := range byCommit {
 			for _, observation := range obsList[commit.SHA] {
 				if !observation.ExpectedFail {
 					commitObservations = append(commitObservations, observation)
