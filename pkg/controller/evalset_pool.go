@@ -2639,7 +2639,7 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 			agentPhaseOutcome{},
 			nil,
 		)
-		finalizedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+		finalizedResult.artifacts = mergeEvalArtifacts(finalizedResult.artifacts, r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient))
 		return recordTaskResult(finalizedResult, false)
 	case sandboxclient.AsyncTaskNotFound:
 		return handleInfrastructureFailure(fmt.Sprintf("async task %q not found in warm sandbox", warm.executionID))
