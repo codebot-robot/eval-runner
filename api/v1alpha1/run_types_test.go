@@ -202,6 +202,7 @@ func sampleEvalStatusesForParityTest(started, finished metav1.Time) []apiv1alpha
 			ServicePortalBoundPodUID: "pod-uid-eval",
 			GCPProject:               "proj-1",
 			GCPProjectNumber:         "415104041262",
+			ExpectedFail:             true,
 			GKECluster:               "projects/proj-1/locations/us-central1/clusters/c1",
 			GKEClusterEndpoint:       "https://c1.gke.local",
 			Artifacts: []apiv1alpha1.EvalArtifact{{
