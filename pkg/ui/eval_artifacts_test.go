@@ -1410,13 +1410,15 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 	}`))
 	atifData := []byte(`{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
 {"type":"trajectory","trajectory_id":"traj-1","trajectory":{"agent":{"name":"claude-code"}}}
-{"type":"step","trajectory_id":"traj-1","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"Fix auth."}]}}
-{"type":"step","trajectory_id":"traj-1","step":{"step_id":2,"source":"agent","content":[{"type":"reasoning","reasoning":{"text":"Checking auth."}},{"type":"action","action_id":"a1"},{"type":"text","text":"Done."}],"actions":[{"action_id":"a1","type":"tool","name":"bash","canonical":{"type":"shell_command","shell_command":{"command":"go test ./auth","exit_code":0}},"output":[{"type":"text","text":"ok"}]}]}}
+{"type":"step","trajectory_id":"traj-1","step":{"step_id":1,"source":"system","content":[{"type":"text","text":"Follow repo rules."}]}}
+{"type":"step","trajectory_id":"traj-1","step":{"step_id":2,"source":"user","content":[{"type":"text","text":"Fix auth."}]}}
+{"type":"step","trajectory_id":"traj-1","step":{"step_id":3,"source":"agent","content":[{"type":"reasoning","reasoning":{"text":"Checking auth."}},{"type":"action","action_id":"a1"},{"type":"text","text":"Done."}],"actions":[{"action_id":"a1","type":"tool","name":"bash","canonical":{"type":"shell_command","shell_command":{"command":"go test ./auth","exit_code":0}},"output":[{"type":"text","text":"ok"}]}]}}
 `)
 	atifArtifact := storeFile("sample-run", "harbor/fix_auth", "logs-trajectory.atif.jsonl", atifData)
 	samplesArtifact := storeFile("sample-run", "harbor/fix_auth", "logs-samples.json", []byte(`{"artifact":true}`))
+	artifactMarkdown := storeFile("sample-run", "harbor/fix_auth", "logs-samples.md", []byte("# raw artifact\n"))
 	reservedLog := storeFile("sample-run", "bench/reserved", "results.json", []byte(`{"version":2,"eval":{"task":"bench/reserved"},"samples":[{"id":"samples","scores":{"reward":{"value":1.0}}}]}`))
-	literalJSONLog := storeFile("sample-run", "bench/literal", "results.json", []byte(`{"version":2,"eval":{"task":"bench/literal"},"samples":[{"id":"samples.json","scores":{"reward":{"value":1.0}}}]}`))
+	literalJSONLog := storeFile("sample-run", "bench/literal", "results.json", []byte(`{"version":2,"eval":{"task":"bench/literal"},"samples":[{"id":"samples.json","scores":{"reward":{"value":1.0}}},{"id":"samples.md","scores":{"reward":{"value":0.0}}}]}`))
 	corruptLog := storeFile("sample-run", "bench/corrupt", "results.json", []byte(`{not valid json`))
 	legacyLog := storeFile("legacy-run", "legacy/check", "results.json", []byte(`{"version":2,"eval":{"task":"legacy/check"},"samples":[{"id":"s1","total_time":2.0,"scores":{"reward":{"value":1.0}}}]}`))
 
@@ -1431,6 +1433,7 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 					Artifacts: []v1alpha1.EvalArtifact{
 						{Name: "trajectory.atif.jsonl", Path: atifArtifact.Location, SizeBytes: int64(len(atifData))},
 						{Name: "samples.json", Path: samplesArtifact.Location, SizeBytes: 17},
+						{Name: "samples.md", Path: artifactMarkdown.Location, SizeBytes: 15},
 					},
 				},
 				{ID: "bench/reserved", Phase: v1alpha1.EvalPhaseCompleted, LogPath: reservedLog.Location, LogHash: reservedLog.Hash},
@@ -1472,7 +1475,7 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 	view, raw := decodeSampleJSON(t, basePath+".json")
 	for _, forbidden := range []string{
 		`"ActiveTab"`, `"StatusClass"`, `"StatusUpper"`, `"ExpandAll"`, `"ExpandAllLink"`, `"CollapseAllLink"`,
-		`"JSONLink"`, `"OverviewLink"`, `"EvalDetailLink"`, `"RunLink"`, `"SamplesLink"`, `"EscapedEvalID"`,
+		`"JSONLink"`, `"MarkdownLink"`, `"OverviewLink"`, `"EvalDetailLink"`, `"RunLink"`, `"SamplesLink"`, `"EscapedEvalID"`,
 		`"EscapedSampleID"`, `"LatencyStr"`, `"TokensStr"`, `"EvalLogsLink"`, `"ArtifactFooter"`, `"Collapsible"`, `"SizeText"`, `"Class"`,
 	} {
 		if strings.Contains(raw, forbidden) {
@@ -1485,7 +1488,7 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 	if view.LatencySeconds == nil || *view.LatencySeconds != 12.5 || view.Tokens == nil || view.Tokens.Total != 1500 || view.Tokens.Input != 1200 || view.Tokens.Output != 300 {
 		t.Errorf("unexpected latency/tokens: latency=%v tokens=%+v", view.LatencySeconds, view.Tokens)
 	}
-	if view.Target != "All auth tests pass" || view.Explanation != "partial fix" || len(view.Scores) != 2 || !view.Scores[0].Primary || len(view.Rows) != 5 || len(view.Artifacts) != 2 {
+	if view.Target != "All auth tests pass" || view.Explanation != "partial fix" || len(view.Scores) != 2 || !view.Scores[0].Primary || len(view.Rows) != 6 || len(view.Artifacts) != 3 {
 		t.Errorf("unexpected scorers/rows/artifacts: scores=%d rows=%d artifacts=%d", len(view.Scores), len(view.Rows), len(view.Artifacts))
 	}
 
@@ -1526,13 +1529,69 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 	}
 	for _, htmlPath := range []string{basePath, legacyBase} {
 		resp := get(htmlPath)
-		if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `<link rel="alternate" type="application/json" href="`+htmlPath+`.json">`) || !strings.Contains(resp.Body.String(), `href="`+htmlPath+`.json" style="color:var(--muted)">JSON</a>`) {
-			t.Errorf("GET %s missing alternate/header JSON links (code=%d)", htmlPath, resp.Code)
+		body := resp.Body.String()
+		if resp.Code != http.StatusOK ||
+			!strings.Contains(body, `<link rel="alternate" type="application/json" href="`+htmlPath+`.json">`) ||
+			!strings.Contains(body, `href="`+htmlPath+`.json" style="color:var(--muted)">JSON</a>`) ||
+			!strings.Contains(body, `<link rel="alternate" type="text/markdown" href="`+htmlPath+`.md">`) ||
+			!strings.Contains(body, `<button type="button" class="copy-md-btn" data-markdown-url="`+htmlPath+`.md" aria-live="polite">Copy Markdown</button>`) ||
+			!strings.Contains(body, `href="`+htmlPath+`.md" style="color:var(--muted)">Markdown</a>`) ||
+			!strings.Contains(body, `document.querySelectorAll(".copy-md-btn[data-markdown-url]")`) {
+			t.Errorf("GET %s missing alternate/header JSON or Markdown links (code=%d)", htmlPath, resp.Code)
 		}
 	}
 	artifactPath := "/github.com/gke-labs/eval-runner/runs/sample-run/evals/" + url.PathEscape("harbor/fix_auth") + "/artifacts/samples.json"
 	if resp := get(artifactPath); resp.Code != http.StatusOK || strings.TrimSpace(resp.Body.String()) != `{"artifact":true}` {
 		t.Errorf("artifact samples.json = %d body=%q", resp.Code, resp.Body.String())
+	}
+
+	// Markdown (.md) endpoint: repo-scoped, legacy, redirect, literal sample IDs, escape hatches, and artifact isolation.
+	fetchMarkdown := func(t *testing.T, path string) string {
+		t.Helper()
+		markdownResponse := get(path)
+		if markdownResponse.Code != http.StatusOK || markdownResponse.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || markdownResponse.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("GET %s = %d (ct=%q, nosniff=%q)", path, markdownResponse.Code, markdownResponse.Header().Get("Content-Type"), markdownResponse.Header().Get("X-Content-Type-Options"))
+		}
+		return markdownResponse.Body.String()
+	}
+	markdownBody := fetchMarkdown(t, basePath+".md")
+	for _, want := range []string{
+		"# case.1", "- **Status:** **ERROR**", "- **Score:** **0.75**", "- **Latency:** 12.5s", "- **Tokens:** 1,500 (1,200 in / 300 out)",
+		"- **Error:** exit status 1", "[HTML](" + basePath + ") · [JSON](" + basePath + ".json)",
+		"## Scorers", "reward (primary)", "rubric", "## Pass Rule", "All auth tests pass", "## Grader Reason", "partial fix",
+		"### 1. system", "Follow repo rules.", "### 2. user", "Fix auth.", "### 3. reasoning", "### 4. tool\\_call", "### 5. tool", "### 6. assistant",
+		"## Artifacts", "trajectory.atif.jsonl",
+	} {
+		if !strings.Contains(markdownBody, want) {
+			t.Errorf("GET %s.md missing %q:\n%s", basePath, want, markdownBody)
+		}
+	}
+	if !strings.Contains(fetchMarkdown(t, legacyBase+".md"), "[HTML]("+legacyBase+") · [JSON]("+legacyBase+".json)") {
+		t.Errorf("legacy .md missing HTML/JSON links")
+	}
+	if !strings.Contains(fetchMarkdown(t, "/runs/eval-runner/legacy-run/evals/samples.md?eval=legacy/check&sample=s1"), "# s1") {
+		t.Errorf("legacy samples.md escape hatch missing sample heading")
+	}
+	if redirect := get("/runs/eval-runner/sample-run/evals/" + url.PathEscape("harbor/fix_auth") + "/samples/case.1.md"); redirect.Code != http.StatusPermanentRedirect || redirect.Header().Get("Location") != basePath+".md" {
+		t.Errorf("legacy .md redirect = %d loc=%q, want 308 %q", redirect.Code, redirect.Header().Get("Location"), basePath+".md")
+	}
+	if !strings.Contains(fetchMarkdown(t, reservedBase+"/samples/samples.md"), "- **Sample:** `samples`") {
+		t.Errorf("samples/samples.md did not resolve sample named samples")
+	}
+	if response := get(literalBase + "/samples/samples.md"); response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/html") {
+		t.Errorf("literal samples.md HTML: code=%d ct=%q", response.Code, response.Header().Get("Content-Type"))
+	}
+	for _, markdownPath := range []string{
+		literalBase + "/samples/samples.md.md",
+		literalBase + "/samples.md?sample=samples.md",
+		"/github.com/gke-labs/eval-runner/runs/sample-run/evals/samples.md?eval=bench/literal&sample=samples.md",
+	} {
+		if !strings.Contains(fetchMarkdown(t, markdownPath), "- **Sample:** `samples.md`") {
+			t.Errorf("GET %s did not resolve literal samples.md", markdownPath)
+		}
+	}
+	if response := get("/github.com/gke-labs/eval-runner/runs/sample-run/evals/" + url.PathEscape("harbor/fix_auth") + "/artifacts/samples.md"); response.Code != http.StatusOK || response.Body.String() != "# raw artifact\n" {
+		t.Errorf("artifact samples.md = %d body=%q", response.Code, response.Body.String())
 	}
 
 	for _, check := range []struct {
@@ -1546,10 +1605,19 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/bench%2Fcorrupt/samples/s1.json", http.StatusNotFound},
 		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples.json", http.StatusNotFound},
 		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/samples.json?eval=harbor/fix_auth", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/missing/evals/harbor%2Ffix_auth/samples/case.1.md", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples/missing.md", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples/.md", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples/case.1.md/", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/bench%2Fcorrupt/samples/s1.md", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/harbor%2Ffix_auth/samples.md", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/runs/sample-run/evals/samples.md?eval=harbor/fix_auth&sample=", http.StatusNotFound},
 		{"/runs/BAD_NS/legacy-run/evals/legacy%2Fcheck/samples/s1.json", http.StatusBadRequest},
 		{"/runs/eval-runner/bad..run/evals/legacy%2Fcheck/samples/s1.json", http.StatusBadRequest},
 		{"/github.com/gke-labs/eval-runner/runs/bad..run/evals/harbor%2Ffix_auth/samples/case.1.json", http.StatusBadRequest},
 		{basePath + ".json?namespace=BAD_NS", http.StatusBadRequest},
+		{"/github.com/gke-labs/eval-runner/runs/bad..run/evals/harbor%2Ffix_auth/samples/case.1.md", http.StatusBadRequest},
+		{basePath + ".md?namespace=BAD_NS", http.StatusBadRequest},
 	} {
 		if resp := get(check.path); resp.Code != check.want {
 			t.Errorf("GET %s = %d, want %d", check.path, resp.Code, check.want)
@@ -1557,9 +1625,11 @@ func TestSampleTranscript_JSONEndpoint(t *testing.T) {
 	}
 
 	noStorageServer := NewServer(Config{Client: fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(repoRun).Build(), DefaultNamespace: "eval-runner"})
-	w := httptest.NewRecorder()
-	noStorageServer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, basePath+".json", nil))
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("no-storage GET %s.json = %d, want 503", basePath, w.Code)
+	for _, suffix := range []string{".json", ".md"} {
+		noStorageRecorder := httptest.NewRecorder()
+		noStorageServer.ServeHTTP(noStorageRecorder, httptest.NewRequest(http.MethodGet, basePath+suffix, nil))
+		if noStorageRecorder.Code != http.StatusServiceUnavailable {
+			t.Errorf("no-storage GET %s%s = %d, want 503", basePath, suffix, noStorageRecorder.Code)
+		}
 	}
 }

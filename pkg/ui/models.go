@@ -3887,13 +3887,14 @@ type SampleScorerRow struct {
 }
 
 // SampleTranscriptView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples/{sample}
-// and its .json endpoint.
+// and its .json/.md endpoints.
 type SampleTranscriptView struct {
 	ActiveTab              NavTab               `json:"-"`
 	Repo                   RepoRef              `json:"-"`
 	Namespace              string               `json:"namespace,omitempty"`
 	LinkNamespace          string               `json:"-"`
 	JSONLink               string               `json:"-"`
+	MarkdownLink           string               `json:"-"`
 	OverviewLink           string               `json:"-"`
 	EvalDetailLink         string               `json:"-"`
 	RunLink                string               `json:"-"`
