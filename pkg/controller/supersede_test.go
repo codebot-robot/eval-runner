@@ -79,6 +79,10 @@ func TestSelectSupersedeDecision(t *testing.T) {
 
 	activeComparison := []v1alpha1.Comparison{{Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseRunning}}}
 	completedComparison := []v1alpha1.Comparison{{Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseCompleted}}}
+	pendingExtraSamplesComparison := []v1alpha1.Comparison{{Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}, ExtraSamples: 8}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseCompleted}}}
+	closedComparison := []v1alpha1.Comparison{{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{consumer.LabelPRState: consumer.StateClosed}}, Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseRunning}}}
+	mergedComparison := []v1alpha1.Comparison{{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{consumer.LabelPRState: consumer.StateMerged}}, Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseRunning}}}
+	mergedAndActiveComparisons := []v1alpha1.Comparison{mergedComparison[0], activeComparison[0]}
 
 	tests := []struct {
 		name        string
@@ -95,6 +99,10 @@ func TestSelectSupersedeDecision(t *testing.T) {
 		{"Comparison owner protected", ownedRun, readyNewer, nil, emptyManifest, supersedeNone},
 		{"active Comparison protected", baseOld, readyNewer, activeComparison, emptyManifest, supersedeNone},
 		{"completed Comparison not protected", baseOld, readyNewer, completedComparison, emptyManifest, supersedeDrain},
+		{"completed Comparison with pending extraSamples protected", baseOld, readyNewer, pendingExtraSamplesComparison, emptyManifest, supersedeNone},
+		{"closed PR Comparison not protected", baseOld, readyNewer, closedComparison, emptyManifest, supersedeDrain},
+		{"merged PR Comparison not protected", baseOld, readyNewer, mergedComparison, emptyManifest, supersedeDrain},
+		{"shared baseline with merged and active Comparison protected", baseOld, readyNewer, mergedAndActiveComparisons, emptyManifest, supersedeNone},
 		{"newer discovering continues", baseOld, testBranchRun("base-new", newSHA, t1, v1alpha1.RunPhaseDiscovering), nil, emptyManifest, supersedeNone},
 		{"newer running prebuilds continues", baseOld, prebuildRunningNewer, nil, emptyManifest, supersedeNone},
 		{"newer failed continues", baseOld, testBranchRun("base-new", newSHA, t1, v1alpha1.RunPhaseFailed), nil, emptyManifest, supersedeNone},
@@ -191,6 +199,8 @@ func TestSelectSupersededPrebuilds(t *testing.T) {
 
 	activeComparison := []v1alpha1.Comparison{{Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseRunning}}}
 	completedComparison := []v1alpha1.Comparison{{Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseCompleted}}}
+	closedComparison := []v1alpha1.Comparison{{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{consumer.LabelPRState: consumer.StateClosed}}, Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseRunning}}}
+	mergedComparison := []v1alpha1.Comparison{{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{consumer.LabelPRState: consumer.StateMerged}}, Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseRunning}}}
 
 	tests := []struct {
 		name        string
@@ -216,6 +226,8 @@ func TestSelectSupersededPrebuilds(t *testing.T) {
 		{"Comparison owner protected", ownedOld, []v1alpha1.Run{newerDifferentHash}, nil, nil},
 		{"active Comparison protected", oldRunning, []v1alpha1.Run{newerDifferentHash}, activeComparison, nil},
 		{"completed Comparison not protected", oldRunning, []v1alpha1.Run{newerDifferentHash}, completedComparison, map[string]string{"img": "base-new"}},
+		{"closed PR Comparison not protected", oldRunning, []v1alpha1.Run{newerDifferentHash}, closedComparison, map[string]string{"img": "base-new"}},
+		{"merged PR Comparison not protected", oldRunning, []v1alpha1.Run{newerDifferentHash}, mergedComparison, map[string]string{"img": "base-new"}},
 	}
 
 	for _, tc := range tests {
@@ -348,8 +360,10 @@ func TestSelectPRSupersedeDecision(t *testing.T) {
 	otherRepoClosed := testPRComparison("pr-other-42", "org/other-repo", 42, newSHA, "pr-other-42-2222222", consumer.StateClosed)
 	baselineRefComparison := *openNewHead.DeepCopy()
 	baselineRefComparison.Spec.Baseline.Run = seedOld.Name
-	fallbackBaselineComparison := *closedComparison.DeepCopy()
+	fallbackBaselineComparison := *openNewHead.DeepCopy()
 	fallbackBaselineComparison.Status.FallbackBaseline = &v1alpha1.ComparisonFallbackBaselineStatus{Run: seedOld.Name}
+	closedFallbackComparison := *closedComparison.DeepCopy()
+	closedFallbackComparison.Status.FallbackBaseline = &v1alpha1.ComparisonFallbackBaselineStatus{Run: seedOld.Name}
 
 	tests := []struct {
 		name, wantReason, wantMessageSubstring string
@@ -374,6 +388,7 @@ func TestSelectPRSupersedeDecision(t *testing.T) {
 		{"tracked-branch baseline run is never drained", "", "", branchWithPRLabel, []v1alpha1.Comparison{closedComparison}, supersedeNone},
 		{"active comparison baseline ref is protected", "", "", seedOld, []v1alpha1.Comparison{baselineRefComparison}, supersedeNone},
 		{"active comparison fallback baseline is protected", "", "", seedOld, []v1alpha1.Comparison{fallbackBaselineComparison}, supersedeNone},
+		{"closed comparison fallback baseline does not protect", v1alpha1.ConditionReasonPullRequestClosed, "PR #42 is closed", seedOld, []v1alpha1.Comparison{closedFallbackComparison}, supersedeDrain},
 		{"same PR number in another repo never cross-drains", "", "", seedOld, []v1alpha1.Comparison{otherRepoClosed}, supersedeNone},
 	}
 
@@ -401,5 +416,128 @@ func TestSelectPRSupersedeDecision(t *testing.T) {
 	}
 	if decision, err := reconciler.evaluateRunSupersession(t.Context(), &otherRepoRun); err != nil || decision.state != supersedeNone {
 		t.Fatalf("evaluateRunSupersession(otherRepoRun) = (%+v, %v), want supersedeNone", decision, err)
+	}
+}
+
+func testUnbranchedPRBaselineRun(name, commit string, createdAt time.Time) v1alpha1.Run {
+	run := v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: "eval-runner",
+			Labels: map[string]string{
+				consumer.LabelRepo:       "org_repo",
+				consumer.LabelTargetRepo: "org_repo",
+				consumer.LabelHeadSHA:    commit,
+			},
+		},
+		Spec:   v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/org/repo.git", Commit: commit}, Model: "google/gemini-2.5-pro"},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+	if !createdAt.IsZero() {
+		run.CreationTimestamp = metav1.NewTime(createdAt)
+	}
+	return run
+}
+
+func TestSelectOrphanedPRBaselineDecision(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	baseSHA, headSHA := "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+
+	agedBaseline := testUnbranchedPRBaselineRun("base-1111111", baseSHA, now.Add(-orphanedPRBaselineGracePeriod-time.Second))
+	freshBaseline := testUnbranchedPRBaselineRun("base-1111111", baseSHA, now.Add(-30*time.Second))
+	zeroTimestampBaseline := testUnbranchedPRBaselineRun("base-1111111", baseSHA, time.Time{})
+	manualNoTargetRepo := *agedBaseline.DeepCopy()
+	manualNoTargetRepo.Name = "manual-run"
+	delete(manualNoTargetRepo.Labels, consumer.LabelTargetRepo)
+	manualNoHeadSHA := *agedBaseline.DeepCopy()
+	delete(manualNoHeadSHA.Labels, consumer.LabelHeadSHA)
+	discoveryOnly := *agedBaseline.DeepCopy()
+	discoveryOnly.Spec.Model = ""
+	replayBaseline := *agedBaseline.DeepCopy()
+	replayBaseline.Annotations = map[string]string{discovery.AnnotationModelCacheMode: "replay"}
+	ownedBaseline := *agedBaseline.DeepCopy()
+	ownedBaseline.OwnerReferences = []metav1.OwnerReference{{Kind: "Comparison", Name: "pr-42"}}
+	branchBaseline := *agedBaseline.DeepCopy()
+	branchBaseline.Labels[consumer.LabelBranch] = "main"
+
+	openComparison := testPRComparison("pr-42", "org/repo", 42, headSHA, "pr-42-2222222", consumer.StateOpen)
+	openComparison.Spec.Baseline.Run = agedBaseline.Name
+	closedComparison := testPRComparison("pr-41", "org/repo", 41, headSHA, "pr-41-2222222", consumer.StateClosed)
+	closedComparison.Spec.Baseline.Run = agedBaseline.Name
+	mergedComparison := testPRComparison("pr-43", "org/repo", 43, headSHA, "pr-43-2222222", consumer.StateMerged)
+	mergedComparison.Spec.Baseline.Run = agedBaseline.Name
+	completedComparison := *openComparison.DeepCopy()
+	completedComparison.Status.Phase = v1alpha1.ComparisonPhaseCompleted
+	rebasedCompletedComparison := *completedComparison.DeepCopy()
+	rebasedCompletedComparison.Status.ObservedBaselineRun = "base-0000000"
+	reopenedCompletedComparison := *completedComparison.DeepCopy()
+	reopenedCompletedComparison.Status.Conditions = []metav1.Condition{{
+		Type:   v1alpha1.ConditionTypeSamplingStopped,
+		Status: metav1.ConditionTrue,
+		Reason: v1alpha1.ConditionReasonPullRequestClosed,
+	}}
+	stillClosedCompletedComparison := *reopenedCompletedComparison.DeepCopy()
+	stillClosedCompletedComparison.Name = "pr-44"
+	stillClosedCompletedComparison.Labels[consumer.LabelPRState] = consumer.StateClosed
+	extraSamplesCompletedComparison := *completedComparison.DeepCopy()
+	extraSamplesCompletedComparison.Spec.ExtraSamples = 8
+	unrelatedClosedComparison := testPRComparison("pr-40", "org/repo", 40, headSHA, "pr-40-2222222", consumer.StateClosed)
+	unrelatedClosedComparison.Spec.Baseline.Run = "base-other"
+
+	tests := []struct {
+		name                 string
+		run                  v1alpha1.Run
+		comparisons          []v1alpha1.Comparison
+		wantState            supersedeState
+		wantMessageSubstring string
+	}{
+		{"unreferenced past grace period drains", agedBaseline, nil, supersedeDrain, "no active open Comparison"},
+		{"closed PR comparison drains even within grace period", freshBaseline, []v1alpha1.Comparison{closedComparison}, supersedeDrain, "comparison pr-41 is closed"},
+		{"merged PR comparison drains even within grace period", freshBaseline, []v1alpha1.Comparison{mergedComparison}, supersedeDrain, "comparison pr-43 is merged"},
+		{"completed comparison drains even within grace period", freshBaseline, []v1alpha1.Comparison{completedComparison}, supersedeDrain, "comparison pr-42 is completed"},
+		{"still-closed completed comparison with SamplingStopped drains", freshBaseline, []v1alpha1.Comparison{stillClosedCompletedComparison}, supersedeDrain, "comparison pr-44 is closed"},
+		{"fresh baseline protected during completed comparison rebase race", freshBaseline, []v1alpha1.Comparison{rebasedCompletedComparison}, supersedeNone, ""},
+		{"baseline protected when completed closed comparison reopens", agedBaseline, []v1alpha1.Comparison{reopenedCompletedComparison}, supersedeNone, ""},
+		{"baseline protected when completed comparison has pending extraSamples", agedBaseline, []v1alpha1.Comparison{extraSamplesCompletedComparison}, supersedeNone, ""},
+		{"fresh baseline within grace period waits despite unrelated closed PR", freshBaseline, []v1alpha1.Comparison{unrelatedClosedComparison}, supersedeNone, ""},
+		{"zero creation timestamp waits when unreferenced", zeroTimestampBaseline, nil, supersedeNone, ""},
+		{"active open comparison protects baseline", agedBaseline, []v1alpha1.Comparison{openComparison}, supersedeNone, ""},
+		{"shared baseline protected when one PR merged and one open", agedBaseline, []v1alpha1.Comparison{mergedComparison, openComparison}, supersedeNone, ""},
+		{"manual run without target-repo untouched", manualNoTargetRepo, nil, supersedeNone, ""},
+		{"manual run without head-sha untouched", manualNoHeadSHA, nil, supersedeNone, ""},
+		{"discovery-only run untouched", discoveryOnly, nil, supersedeNone, ""},
+		{"replay run untouched", replayBaseline, nil, supersedeNone, ""},
+		{"comparison-owned run untouched", ownedBaseline, nil, supersedeNone, ""},
+		{"tracked-branch baseline excluded from orphan path", branchBaseline, nil, supersedeNone, ""},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			got := selectOrphanedPRBaselineDecision(&testCase.run, testCase.comparisons, now)
+			if got.state != testCase.wantState {
+				t.Fatalf("decision = %+v, want state=%v", got, testCase.wantState)
+			}
+			if testCase.wantState == supersedeDrain {
+				if got.reason != v1alpha1.ConditionReasonOrphanedBaseline || !strings.Contains(got.runMessage, testCase.wantMessageSubstring) ||
+					strings.Contains(got.runMessage, "newer branch baseline run") || strings.Contains(got.evalMessage, "newer branch baseline run") {
+					t.Fatalf("unexpected orphaned baseline decision: %+v (want %q)", got, testCase.wantMessageSubstring)
+				}
+			}
+		})
+	}
+
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme: %v", err)
+	}
+	reconciler := &RunReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&agedBaseline, &manualNoTargetRepo, &mergedComparison).Build(),
+		Now:    func() time.Time { return now },
+	}
+	if decision, err := reconciler.evaluateRunSupersession(t.Context(), &agedBaseline); err != nil || decision.state != supersedeDrain || decision.reason != v1alpha1.ConditionReasonOrphanedBaseline {
+		t.Fatalf("evaluateRunSupersession(agedBaseline) = (%+v, %v), want supersedeDrain/OrphanedBaseline", decision, err)
+	}
+	if decision, err := reconciler.evaluateRunSupersession(t.Context(), &manualNoTargetRepo); err != nil || decision.state != supersedeNone {
+		t.Fatalf("evaluateRunSupersession(manualNoTargetRepo) = (%+v, %v), want supersedeNone", decision, err)
 	}
 }
