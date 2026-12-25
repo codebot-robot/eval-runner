@@ -1957,6 +1957,10 @@ func TestRepoOverview_CostStatsAndGracefulDegradation(t *testing.T) {
 					CostSource:  v1alpha1.CostSourceDefault,
 				},
 				{
+					ID:    "triage/beta-cheap",
+					Phase: v1alpha1.EvalPhaseSkipped,
+				},
+				{
 					ID:          "triage/unpriced",
 					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     4,
@@ -3047,5 +3051,131 @@ func TestRepoOverview_ExpectedFailExcludedFromHeadline(t *testing.T) {
 	}
 	if !strings.Contains(allXFailBadge.Body.String(), `"message":"no data"`) {
 		t.Errorf("all-expectedFail badge.json = %s, want no data", allXFailBadge.Body.String())
+	}
+}
+
+func TestRepoOverview_ExcludesRemovedEvals(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	ref := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	scored := func(id, evalSet string, samples, successes int) v1alpha1.EvalStatus {
+		rate := float64(successes) / float64(samples)
+		return v1alpha1.EvalStatus{ID: id, EvalSet: evalSet, Phase: v1alpha1.EvalPhaseCompleted, Samples: samples, Successes: successes, SuccessRate: &rate}
+	}
+	withModel := func(run *v1alpha1.Run, model string) *v1alpha1.Run {
+		run.Spec.Model = model
+		return run
+	}
+
+	c1ModelA := withModel(createTestRun("base-c1-a", "main", "1111111111111111", now.Add(-4*time.Hour), []v1alpha1.EvalStatus{
+		scored("suite/kept", "set-a", 10, 10),
+		scored("suite/skipped-latest", "set-a", 10, 8),
+		{ID: "suite/removed-errored", EvalSet: "set-a", Phase: v1alpha1.EvalPhaseFailed, Message: "prebuild failed"},
+		scored("suite/removed-scored", "set-b", 10, 0),
+		scored("oldsuite/gone", "set-b", 10, 10),
+	}), "model-a")
+	c1ModelB := withModel(createTestRun("base-c1-b", "main", "1111111111111111", now.Add(-4*time.Hour), []v1alpha1.EvalStatus{
+		scored("suite/kept", "set-a", 10, 9),
+		scored("suite/removed-scored", "set-b", 10, 0),
+	}), "model-b")
+
+	// Commit 2 removes suite/removed-errored, suite/removed-scored, and oldsuite/gone;
+	// two models run on Commit 2 so active evals union across both, and suite/skipped-latest stays declared.
+	c2ModelA := withModel(createTestRun("base-c2-a", "main", "2222222222222222", now.Add(-2*time.Hour), []v1alpha1.EvalStatus{
+		scored("suite/kept", "set-a", 10, 10),
+		{ID: "suite/skipped-latest", EvalSet: "set-a", Phase: v1alpha1.EvalPhaseSkipped, Message: "cut off by Run execution deadline (not started)"},
+	}), "model-a")
+	c2ModelC := withModel(createTestRun("base-c2-c", "main", "2222222222222222", now.Add(-2*time.Hour), []v1alpha1.EvalStatus{
+		scored("suite/kept", "set-a", 10, 7),
+		scored("suite/model-c-only", "set-b", 10, 10),
+	}), "model-c")
+	c2ModelC.CreationTimestamp = metav1.NewTime(now.Add(-2*time.Hour - time.Minute))
+
+	// Commit 3 failed discovery (empty status.evals), Commit 4 had an explicit spec.evals filter,
+	// and Commit 5 used spec.evalSubset; all three must be ignored when determining the active eval
+	// set (falling back to Commit 2).
+	c3FailedDiscovery := withModel(createTestRun("base-c3-a", "main", "3333333333333333", now.Add(-90*time.Minute), nil), "model-a")
+	c3FailedDiscovery.Status.Phase = v1alpha1.RunPhaseFailed
+	c4Filtered := withModel(createTestRun("base-c4-a", "main", "4444444444444444", now.Add(-time.Hour), []v1alpha1.EvalStatus{
+		scored("suite/kept", "set-a", 10, 10),
+	}), "model-a")
+	c4Filtered.Spec.Evals = []string{"suite/kept"}
+	maxEvals := 1
+	c5Subset := withModel(createTestRun("base-c5-a", "main", "5555555555555555", now, []v1alpha1.EvalStatus{
+		scored("suite/kept", "set-a", 10, 10),
+	}), "model-a")
+	c5Subset.Spec.EvalSubset = &v1alpha1.EvalSubsetSpec{MaxEvals: &maxEvals}
+
+	allRuns := []v1alpha1.Run{*c1ModelA, *c1ModelB, *c2ModelA, *c2ModelC, *c3FailedDiscovery, *c4Filtered, *c5Subset}
+	obs := buildRepoObservations(allRuns, ref, "main", "", "", false)
+	wantActive := []string{"suite/kept", "suite/model-c-only", "suite/skipped-latest"}
+	if !slices.Equal(obs.AllEvalIDs, wantActive) {
+		t.Fatalf("AllEvalIDs = %v, want %v", obs.AllEvalIDs, wantActive)
+	}
+	if !slices.Equal(obs.SortedSuites, []string{"suite"}) {
+		t.Fatalf("SortedSuites = %v, want [suite]", obs.SortedSuites)
+	}
+
+	// Narrowing to model-b (which only ran on Commit 1) preserves the branch's active eval set.
+	modelBObs := obs.forModel("model-b")
+	if !slices.Equal(modelBObs.AllEvalIDs, []string{"suite/kept"}) {
+		t.Fatalf("model-b AllEvalIDs = %v, want [suite/kept]", modelBObs.AllEvalIDs)
+	}
+	// Narrowing to model-a carries forward suite/skipped-latest from Commit 1 and excludes removed evals.
+	modelAObs := obs.forModel("model-a")
+	if !slices.Equal(modelAObs.AllEvalIDs, []string{"suite/kept", "suite/skipped-latest"}) || len(modelAObs.ErrorsByEval) != 0 {
+		t.Fatalf("model-a AllEvalIDs=%v ErrorsByEval=%v", modelAObs.AllEvalIDs, modelAObs.ErrorsByEval)
+	}
+
+	// Per-commit historical sparkline preserves Commit 1's actual observations (including removed evals).
+	modelASpark := modelAObs.OverallSparklineItems(modelAObs.Commits)
+	if len(modelASpark) != 5 || !modelASpark[0].HasPoint || modelASpark[0].SamplesCount != 40 || math.Abs(*modelASpark[0].SuccessRate-0.70) > 1e-9 ||
+		!modelASpark[1].HasPoint || modelASpark[1].SamplesCount != 10 || math.Abs(*modelASpark[1].SuccessRate-1.0) > 1e-9 {
+		t.Fatalf("model-a OverallSparklineItems = %+v, want c1=(0.70, n=40) c2=(1.00, n=10)", modelASpark)
+	}
+
+	// Verify HTTP endpoints: overview (HTML/JSON/MD), badge, suite, evalsets/models compare, and historical eval detail.
+	server := setupBadgeTestServer(t, c1ModelA, c1ModelB, c2ModelA, c2ModelC, c3FailedDiscovery, c4Filtered, c5Subset)
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+	for _, path := range []string{
+		"/github.com/gke-labs/eval-runner?model=model-a",
+		"/github.com/gke-labs/eval-runner.json?model=model-a",
+		"/github.com/gke-labs/eval-runner.md?model=model-a",
+		"/github.com/gke-labs/eval-runner/evalsets/compare.json",
+		"/github.com/gke-labs/eval-runner/models/compare.json?left=model-a&right=model-b",
+	} {
+		rec := get(path)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, rec.Code)
+		}
+		for _, forbidden := range []string{"suite/removed-errored", "suite/removed-scored", "oldsuite/gone"} {
+			if strings.Contains(rec.Body.String(), forbidden) {
+				t.Errorf("GET %s should exclude removed eval %q", path, forbidden)
+			}
+		}
+	}
+	if badge := get("/github.com/gke-labs/eval-runner/badge.json?model=model-a"); badge.Code != http.StatusOK || !strings.Contains(badge.Body.String(), `"message":"90%`) {
+		t.Errorf("badge.json?model=model-a = %d %s, want 90%% (kept=10/10 + skipped-latest=8/10)", badge.Code, badge.Body.String())
+	}
+	if removedSuite := get("/github.com/gke-labs/eval-runner/evals/oldsuite"); removedSuite.Code != http.StatusNotFound {
+		t.Errorf("removed suite status = %d, want 404", removedSuite.Code)
+	}
+	for _, removedEval := range []string{"suite/removed-errored", "suite/removed-scored"} {
+		if detail := get("/github.com/gke-labs/eval-runner/eval/" + removedEval); detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), removedEval) {
+			t.Errorf("historical eval detail %s = %d, want 200 with eval ID", removedEval, detail.Code)
+		}
+	}
+
+	// When no unfiltered baseline commit exists at all, keep all observed evals unfiltered.
+	onlyFiltered1 := createTestRun("base-f1", "main", "aaaa111111111111", now.Add(-time.Hour), []v1alpha1.EvalStatus{scored("suite/a", "set-a", 10, 10)})
+	onlyFiltered1.Spec.Evals = []string{"suite/a"}
+	onlyFiltered2 := createTestRun("base-f2", "main", "bbbb222222222222", now, []v1alpha1.EvalStatus{scored("suite/b", "set-a", 10, 10)})
+	onlyFiltered2.Spec.Evals = []string{"suite/b"}
+	unfilteredFallback := buildRepoObservations([]v1alpha1.Run{*onlyFiltered1, *onlyFiltered2}, ref, "main", "", "", false)
+	if !slices.Equal(unfilteredFallback.AllEvalIDs, []string{"suite/a", "suite/b"}) {
+		t.Fatalf("filtered-only fallback AllEvalIDs = %v, want [suite/a suite/b]", unfilteredFallback.AllEvalIDs)
 	}
 }

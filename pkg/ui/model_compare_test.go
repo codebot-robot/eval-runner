@@ -62,7 +62,7 @@ func TestModelCompareHTTPAndFallback(t *testing.T) {
 			makeEval(newerTime, "core/only-flash", "core", 10, 9, 15, 0.10),
 			makeEval(newerTime, "ext/extra", "extended", 10, 10, 10, 0.05),
 		}),
-		*makeRun("base-prev-new", repoURL, "google/gemini-3.7-flash", "bbbb222222222222", "release-1", newerTime.Add(-time.Hour), []v1alpha1.EvalStatus{
+		*makeRun("base-prev-new", repoURL, "google/gemini-3.7-flash", "aaaa111111111111", "release-1", newerTime.Add(-time.Hour), []v1alpha1.EvalStatus{
 			makeEval(newerTime, "core/alpha", "core", 10, 8, 30, 0.25),
 			makeEval(newerTime, "core/beta", "core", 10, 9, 50, 0.35),
 			makeEval(newerTime, "core/gamma", "core", 10, 4, 60, 0.60),
