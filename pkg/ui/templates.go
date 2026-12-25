@@ -4133,6 +4133,9 @@ const repoEvalDetailTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .EvalID }} · {{ .Repo.Owner }}/{{ .Repo.Name }} · eval-runner</title>
+  {{- if .JSONLink }}
+  <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
+  {{- end }}
   <style>` + baseCSS + `
     .eval-top-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
     .eval-breadcrumb { font-size: 13px; color: var(--muted); }
@@ -4184,7 +4187,12 @@ const repoEvalDetailTemplate = `
       <div class="eval-breadcrumb">
         <a href="{{ .OverviewLink }}">{{ .Repo.Name }}</a> / <a href="{{ .EvalsLink }}">Evals</a> / <span class="mono">{{ .EvalID }}</span>
       </div>
-      <a href="{{ .OverviewLink }}" style="font-size:13px;color:var(--indigo)">← Back to Overview</a>
+      <div style="display:flex;align-items:center;gap:12px">
+        {{- if .JSONLink }}
+        <a href="{{ .JSONLink }}" style="font-size:13px;color:var(--muted)">JSON</a>
+        {{- end }}
+        <a href="{{ .OverviewLink }}" style="font-size:13px;color:var(--indigo)">← Back to Overview</a>
+      </div>
     </div>
 
     <!-- Eval Summary Card -->
@@ -4244,7 +4252,7 @@ const repoEvalDetailTemplate = `
               <span>{{ .Model }}</span>
             </span>
             <div class="eval-score-row" style="gap:8px">
-              <span class="eval-model-score-num mono {{ .ScoreClass }}">{{ .ScoreStr }}</span>
+              <span class="eval-model-score-num mono {{ .ScoreClass }}">{{ if .ScoreStr }}{{ .ScoreStr }}{{ else }}—{{ end }}</span>
               {{- if .HasScore }}
               <span class="eval-score-ci mono" style="font-size:12px">95% CI {{ .CIStr }}</span>
               {{- else }}
@@ -4264,7 +4272,7 @@ const repoEvalDetailTemplate = `
         </div>
         {{- else }}
         <div class="eval-score-row">
-          <span class="eval-score-value mono {{ .ScoreClass }}">{{ .ScoreStr }}</span>
+          <span class="eval-score-value mono {{ .ScoreClass }}">{{ if .ScoreStr }}{{ .ScoreStr }}{{ else }}—{{ end }}</span>
           {{- if .HasScore }}
           <span class="eval-score-ci mono">95% CI {{ .CIStr }}</span>
           {{- else if eq .TotalExecutions 0 }}
@@ -4437,7 +4445,7 @@ const repoEvalDetailTemplate = `
                 <div class="exec-sub-meta ts"{{ if .TimeUTC }} title="{{ .TimeUTC }}"{{ end }}>{{ .TimeStr }}</div>
               </td>
               <td>
-                <div class="mono">{{ .DurationStr }}</div>
+                <div class="mono">{{ if .DurationStr }}{{ .DurationStr }}{{ else }}—{{ end }}</div>
                 {{- if .TokensStr }}
                 <div class="exec-sub-meta mono">{{ .TokensStr }} tok</div>
                 {{- end }}

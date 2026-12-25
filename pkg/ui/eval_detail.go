@@ -45,102 +45,103 @@ type RepoEvalModelFilter struct {
 
 // RepoEvalModelScore holds one model's latest estimated score for an eval when multiple models exist.
 type RepoEvalModelScore struct {
-	Model         string
-	Color         string
-	FilterLink    string
-	HasScore      bool
-	ScoreStr      string
-	ScorePercent  float64
-	CIStr         string
-	ScoreClass    string
-	Samples       int
-	Executions    int
-	CommitShort   string
-	HasCost       bool
-	MedianCostStr string
-	CostTooltip   string
+	Model         string  `json:"model"`
+	Color         string  `json:"-"`
+	FilterLink    string  `json:"-"`
+	HasScore      bool    `json:"hasScore,omitempty"`
+	ScoreStr      string  `json:"score,omitempty"`
+	ScorePercent  float64 `json:"-"`
+	CIStr         string  `json:"ci,omitempty"`
+	ScoreClass    string  `json:"-"`
+	Samples       int     `json:"samples,omitempty"`
+	Executions    int     `json:"executions"`
+	CommitShort   string  `json:"commitShort,omitempty"`
+	HasCost       bool    `json:"-"`
+	MedianCostStr string  `json:"medianCost,omitempty"`
+	CostTooltip   string  `json:"-"`
 }
 
-// RepoEvalDetailView is the view model for GET /{host}/{owner}/{repo}/eval/{evalID...}.
+// RepoEvalDetailView is the view model for GET /{host}/{owner}/{repo}/eval/{evalID...} and its .json endpoint.
 type RepoEvalDetailView struct {
-	ActiveTab         NavTab
-	Repo              RepoRef
-	Namespace         string
-	LinkNamespace     string
-	Branch            string
-	Model             string
-	HasMultipleModels bool
-	ModelFilters      []RepoEvalModelFilter
-	ModelScores       []RepoEvalModelScore
-	IsFilteredEmpty   bool
-	EvalID            string
-	EvalSet           string
+	ActiveTab         NavTab                `json:"-"`
+	Repo              RepoRef               `json:"repo"`
+	Namespace         string                `json:"namespace,omitempty"`
+	LinkNamespace     string                `json:"-"`
+	JSONLink          string                `json:"-"`
+	Branch            string                `json:"branch,omitempty"`
+	Model             string                `json:"model,omitempty"`
+	HasMultipleModels bool                  `json:"hasMultipleModels,omitempty"`
+	ModelFilters      []RepoEvalModelFilter `json:"-"`
+	ModelScores       []RepoEvalModelScore  `json:"modelScores,omitempty"`
+	IsFilteredEmpty   bool                  `json:"isFilteredEmpty,omitempty"`
+	EvalID            string                `json:"evalID"`
+	EvalSet           string                `json:"evalSet,omitempty"`
 
-	OverviewLink string
-	EvalsLink    string
+	OverviewLink string `json:"-"`
+	EvalsLink    string `json:"-"`
 
-	HasScore     bool
-	ScoreStr     string
-	ScorePercent float64
-	CIStr        string
-	ScoreClass   string // "good", "warn", "bad", "neutral"
+	HasScore     bool    `json:"hasScore,omitempty"`
+	ScoreStr     string  `json:"score,omitempty"`
+	ScorePercent float64 `json:"-"`
+	CIStr        string  `json:"ci,omitempty"`
+	ScoreClass   string  `json:"-"` // "good", "warn", "bad", "neutral"
 
-	TotalExecutions            int
-	TotalSamples               int
-	MedianDurationStr          string
-	HasCost                    bool
-	MedianCostStr              string
-	TotalCostStr               string
-	CostExecutionsCount        int
-	CostTooltip                string
-	HasInfrastructureErrorRate bool
-	InfrastructureErrorRateStr string
-	LatestCommitSHA            string
-	LatestCommitShort          string
-	LatestTimeStr              string
-	LatestTimeUTC              string
-	LatestRunLink              string
-	HasTrendChart              bool
-	HasModelBreakdown          bool
-	ModelLegend                []RepoSuiteModelLegendItem
-	SVG                        RepoSuiteChartSVG
-	FirstCommitShort           string
-	LastCommitShort            string
-	Executions                 []RepoEvalExecutionRow
-	PullRequestExecutions      []RepoEvalExecutionRow
-	HasPullRequestCost         bool
-	ArtifactStorageSet         bool
+	TotalExecutions            int                        `json:"totalExecutions"`
+	TotalSamples               int                        `json:"totalSamples"`
+	MedianDurationStr          string                     `json:"medianDuration,omitempty"`
+	HasCost                    bool                       `json:"-"`
+	MedianCostStr              string                     `json:"medianCost,omitempty"`
+	TotalCostStr               string                     `json:"totalCost,omitempty"`
+	CostExecutionsCount        int                        `json:"costExecutionsCount,omitempty"`
+	CostTooltip                string                     `json:"-"`
+	HasInfrastructureErrorRate bool                       `json:"-"`
+	InfrastructureErrorRateStr string                     `json:"infrastructureErrorRate,omitempty"`
+	LatestCommitSHA            string                     `json:"latestCommit,omitempty"`
+	LatestCommitShort          string                     `json:"-"`
+	LatestTimeStr              string                     `json:"-"`
+	LatestTimeUTC              string                     `json:"latestTimeUTC,omitempty"`
+	LatestRunLink              string                     `json:"-"`
+	HasTrendChart              bool                       `json:"-"`
+	HasModelBreakdown          bool                       `json:"-"`
+	ModelLegend                []RepoSuiteModelLegendItem `json:"-"`
+	SVG                        RepoSuiteChartSVG          `json:"-"`
+	FirstCommitShort           string                     `json:"firstCommitShort,omitempty"`
+	LastCommitShort            string                     `json:"lastCommitShort,omitempty"`
+	Executions                 []RepoEvalExecutionRow     `json:"executions,omitempty"`
+	PullRequestExecutions      []RepoEvalExecutionRow     `json:"pullRequestExecutions,omitempty"`
+	HasPullRequestCost         bool                       `json:"-"`
+	ArtifactStorageSet         bool                       `json:"-"`
 }
 
 // RepoEvalExecutionRow represents one recent execution of an eval in a baseline or pull request Run.
 type RepoEvalExecutionRow struct {
-	PullRequestNumber int
-	PullRequestLink   string
+	PullRequestNumber int    `json:"pullRequestNumber,omitempty"`
+	PullRequestLink   string `json:"pullRequestLink,omitempty"`
 
-	StatusLabel  string // "Pass", "Partial", "Fail", "Error"
-	StatusClass  string // "good", "warn", "bad"
-	ScoreSummary string
-	ErrorSummary string
-	ErrorFull    string
-	ErrorSamples int
+	StatusLabel  string `json:"status"` // "Pass", "Partial", "Fail", "Error"
+	StatusClass  string `json:"-"`      // "good", "warn", "bad"
+	ScoreSummary string `json:"scoreSummary,omitempty"`
+	ErrorSummary string `json:"errorSummary,omitempty"`
+	ErrorFull    string `json:"-"`
+	ErrorSamples int    `json:"errorSamples,omitempty"`
 
-	CommitSHA   string
-	CommitShort string
-	TimeStr     string
-	TimeUTC     string
+	CommitSHA   string `json:"commit,omitempty"`
+	CommitShort string `json:"-"`
+	TimeStr     string `json:"-"`
+	TimeUTC     string `json:"timeUTC,omitempty"`
 
-	DurationStr string
-	TokensStr   string
-	HasCost     bool
-	CostStr     string
-	CostTooltip string
-	Model       string
+	DurationStr string `json:"duration,omitempty"`
+	TokensStr   string `json:"tokens,omitempty"`
+	HasCost     bool   `json:"-"`
+	CostStr     string `json:"cost,omitempty"`
+	CostTooltip string `json:"-"`
+	Model       string `json:"model,omitempty"`
 
-	ActionLabel string // "View transcript →" or "View logs →"
-	ActionLink  string
+	ActionLabel string `json:"-"` // "View transcript →" or "View logs →"
+	ActionLink  string `json:"samplesLink,omitempty"`
 
-	RunName string
-	RunLink string
+	RunName string `json:"runName,omitempty"`
+	RunLink string `json:"runLink,omitempty"`
 }
 
 type evalExecutionRecord struct {
@@ -209,7 +210,11 @@ func evalDetailLink(repo RepoRef, evalID, branch string, includeBranch bool, lin
 }
 
 func evalDetailLinkForModel(repo RepoRef, evalID, branch string, includeBranch bool, model string, linkNamespace string) string {
-	suffix := "/eval/" + escapeEvalPath(evalID)
+	return evalDetailURL(repo, evalID, "", branch, includeBranch, model, linkNamespace)
+}
+
+func evalDetailURL(repo RepoRef, evalID, suffix, branch string, includeBranch bool, model string, linkNamespace string) string {
+	path := "/eval/" + escapeEvalPath(evalID) + suffix
 	query := url.Values{}
 	if includeBranch && branch != "" {
 		query.Set("branch", branch)
@@ -218,9 +223,9 @@ func evalDetailLinkForModel(repo RepoRef, evalID, branch string, includeBranch b
 		query.Set("model", trimmedModel)
 	}
 	if encoded := query.Encode(); encoded != "" {
-		suffix += "?" + encoded
+		path += "?" + encoded
 	}
-	return repoLink(repo, suffix, linkNamespace)
+	return repoLink(repo, path, linkNamespace)
 }
 
 func resolveEvalBreadcrumbBranch(run *v1alpha1.Run, requestedBranch string) (string, bool) {
@@ -503,8 +508,6 @@ func collectEvalExecutions(seriesRuns []seriesRun, evalID string) evalExecutionC
 
 func computeEvalSummary(collection evalExecutionCollection) evalSummaryMetrics {
 	summary := evalSummaryMetrics{
-		scoreStr:   "—",
-		ciStr:      "—",
 		scoreClass: "neutral",
 	}
 
@@ -673,7 +676,7 @@ func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch 
 
 		timeStr, timeUTC := formatEvalExecutionTimestamp(record.commitTime, record.executionTime)
 
-		durationStr := "—"
+		durationStr := ""
 		if record.hasDuration {
 			durationStr = formatDurationSeconds(record.durationSeconds)
 		}
@@ -684,7 +687,7 @@ func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch 
 		}
 
 		hasCost := false
-		costStr := "—"
+		costStr := ""
 		costTooltip := ""
 		if costUSD, ok := validCostUSD(evalStatus.CostUSD); ok {
 			hasCost = true
@@ -934,6 +937,10 @@ func buildRepoEvalDetailView(
 		return evalDetailLinkForModel(repo, evalID, branch, includeBranch, model, linkNamespace)
 	})
 	overviewLink, evalsLink := buildRepoOverviewLinks(repo, branch, includeBranch, selectedModel, linkNamespace)
+	jsonLink := ""
+	if repo.Host != "" {
+		jsonLink = evalDetailURL(repo, evalID, ".json", branch, includeBranch, selectedModel, linkNamespace)
+	}
 
 	collection := allCollection
 	var modelScores []RepoEvalModelScore
@@ -955,6 +962,7 @@ func buildRepoEvalDetailView(
 			Repo:                  repo,
 			Namespace:             namespace,
 			LinkNamespace:         linkNamespace,
+			JSONLink:              jsonLink,
 			Branch:                branch,
 			Model:                 selectedModel,
 			HasMultipleModels:     hasMultipleModels,
@@ -964,8 +972,6 @@ func buildRepoEvalDetailView(
 			EvalSet:               evalSet,
 			OverviewLink:          overviewLink,
 			EvalsLink:             evalsLink,
-			ScoreStr:              "—",
-			CIStr:                 "—",
 			ScoreClass:            "neutral",
 			PullRequestExecutions: pullRequestRows,
 			HasPullRequestCost:    hasPullRequestCost,
@@ -977,8 +983,8 @@ func buildRepoEvalDetailView(
 	if selectedModel == "" && hasMultipleModels {
 		// Never pool observations across different models into a single headline score.
 		summary.hasScore = false
-		summary.scoreStr = "—"
-		summary.ciStr = "—"
+		summary.scoreStr = ""
+		summary.ciStr = ""
 		summary.scorePercent = 0
 		summary.scoreClass = "neutral"
 	}
@@ -995,6 +1001,7 @@ func buildRepoEvalDetailView(
 		Repo:                       repo,
 		Namespace:                  namespace,
 		LinkNamespace:              linkNamespace,
+		JSONLink:                   jsonLink,
 		Branch:                     branch,
 		Model:                      selectedModel,
 		HasMultipleModels:          hasMultipleModels,
@@ -1082,6 +1089,17 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 	allCollection := collectEvalExecutions(seriesRuns, evalID)
 	pullRequestRuns := collectPullRequestRuns(runList.Items, repo)
 	allPullRequestCollection := collectEvalExecutions(pullRequestRuns, evalID)
+	wantJSON := false
+	if len(allCollection.records) == 0 && len(allPullRequestCollection.records) == 0 {
+		if trimmed, ok := strings.CutSuffix(evalID, ".json"); ok && trimmed != "" && !strings.HasSuffix(r.URL.Path, "/") {
+			allCollection = collectEvalExecutions(seriesRuns, trimmed)
+			allPullRequestCollection = collectEvalExecutions(pullRequestRuns, trimmed)
+			if len(allCollection.records) > 0 || len(allPullRequestCollection.records) > 0 {
+				evalID = trimmed
+				wantJSON = true
+			}
+		}
+	}
 	if len(allCollection.records) == 0 && len(allPullRequestCollection.records) == 0 {
 		httpError(w, http.StatusNotFound, "eval not found", "", nil)
 		return
@@ -1101,6 +1119,10 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 		hasStorage,
 	)
 
+	if wantJSON {
+		writeDetailJSON(w, view)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmplRepoEvalDetail.Execute(w, view); err != nil {
 		httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
