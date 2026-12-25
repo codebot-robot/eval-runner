@@ -92,11 +92,12 @@ type evalGroupAccumulator struct {
 }
 
 type repoOverviewStatusCounts struct {
-	tracked int
-	failing int
-	partial int
-	passing int
-	errored int
+	tracked      int
+	failing      int
+	partial      int
+	passing      int
+	errored      int
+	expectedFail int
 }
 
 type repoOverviewRowsSummary struct {
@@ -208,7 +209,9 @@ func buildRepoModelSnapshot(
 	for _, suiteName := range scores.SortedSuites {
 		for _, evalScore := range scores.Suites[suiteName].Evals {
 			scoredByID[evalScore.ID] = evalScore
-			newestObservations = append(newestObservations, evalScore.NewestObservations...)
+			if !evalScore.ExpectedFail {
+				newestObservations = append(newestObservations, evalScore.NewestObservations...)
+			}
 		}
 	}
 
@@ -771,6 +774,7 @@ func buildRepoOverviewViewBody(obs *RepoObservations, namespace string, params r
 		OverallCIPercent:     overallCIPercent,
 		OverallScoreClass:    overallScoreClass,
 		OverallSamples:       overallEstimate.N,
+		ExpectedFailCount:    counts.expectedFail,
 		OverallSparkline:     BuildSparklineSVGWithOptions(targetObs.OverallSparklineItems(sparklineCommits), 160, 36),
 		CommitsCount:         len(sparklineCommits),
 		TrackedEvalsCount:    counts.tracked,
@@ -926,6 +930,7 @@ func buildComparisonEvalRow(
 		SuiteLink:         suiteLink,
 		EvalSet:           evalSet,
 		EvalSetFilterLink: evalSetFilterLink,
+		ExpectedFail:      obs.ExpectedFailByEval[evalID],
 		HasScore:          primaryHasScore,
 		Point:             primaryPoint,
 		HasDelta:          hasDelta,
@@ -1134,6 +1139,10 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 				evalSetFilterLink = chipParams.url(basePath)
 			}
 
+			expectedFail := obs.ExpectedFailByEval[evalID]
+			if expectedFail {
+				summary.counts.expectedFail++
+			}
 			row = RepoOverviewEvalRow{
 				ID:                evalID,
 				EvalLink:          evalLink,
@@ -1144,6 +1153,7 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 				StatusBucket:      EvalStatusBucketErrored,
 				HasScore:          false,
 				IsErrored:         true,
+				ExpectedFail:      expectedFail,
 				ErrorMessage:      latestError.Message,
 				ScorePercent:      "—",
 				ScoreClass:        "bad",
@@ -1165,6 +1175,9 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 				summary.counts.partial++
 			case EvalStatusBucketPassing:
 				summary.counts.passing++
+			}
+			if evalScore.ExpectedFail {
+				summary.counts.expectedFail++
 			}
 
 			evalSetFilterLink := ""
@@ -1189,6 +1202,7 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 				StatusBucket:      statusBucket,
 				HasScore:          true,
 				IsErrored:         false,
+				ExpectedFail:      evalScore.ExpectedFail,
 				Point:             evalScore.Point,
 				ScorePercent:      formatScorePercent(evalScore.Point),
 				CIPercent:         formatPercentCI(evalScore.Est.CI),
@@ -1206,8 +1220,10 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 				CostStr:           costStr,
 				CostTooltip:       evalCost.tooltip,
 			}
-			rowObservations = evalScore.NewestObservations
-			summary.scoredNewestObservations = append(summary.scoredNewestObservations, evalScore.NewestObservations...)
+			if !evalScore.ExpectedFail {
+				rowObservations = evalScore.NewestObservations
+				summary.scoredNewestObservations = append(summary.scoredNewestObservations, evalScore.NewestObservations...)
+			}
 		} else {
 			continue
 		}

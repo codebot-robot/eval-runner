@@ -172,6 +172,7 @@ type RepoOverviewEvalRow struct {
 	StatusBucket      EvalStatusBucket        `json:"status,omitempty"`
 	HasScore          bool                    `json:"hasScore,omitempty"`
 	IsErrored         bool                    `json:"isErrored,omitempty"`
+	ExpectedFail      bool                    `json:"expectedFail,omitempty"`
 	ErrorMessage      string                  `json:"errorMessage,omitempty"`
 	Point             float64                 `json:"score"`
 	ScorePercent      string                  `json:"scorePercent,omitempty"` // e.g. "75.0%" or "—"
@@ -311,6 +312,7 @@ type RepoOverviewView struct {
 	OverallCIPercent     string       `json:"overallCIPercent,omitempty"`
 	OverallScoreClass    string       `json:"-"`
 	OverallSamples       int          `json:"overallSamples,omitempty"`
+	ExpectedFailCount    int          `json:"expectedFailCount,omitempty"`
 	OverallSparkline     SparklineSVG `json:"-"`
 	CommitsCount         int          `json:"commitsCount,omitempty"`
 	TrackedEvalsCount    int          `json:"trackedEvalsCount"`
@@ -971,6 +973,10 @@ type ComparisonEvalRow struct {
 	CostUSD            *float64                          `json:"costUSD,omitempty"`
 	ZeroOverlap        bool                              `json:"-"`
 	CandidateOutcome   stats.CandidateOnlyOutcome        `json:"-"`
+
+	BaseExpectedFail      bool `json:"baseExpectedFail,omitempty"`
+	CandidateExpectedFail bool `json:"candidateExpectedFail,omitempty"`
+	RedToGreen            bool `json:"redToGreen,omitempty"`
 }
 
 // FormatCostTooltip returns a human-readable tooltip describing the cost provenance.
@@ -1465,6 +1471,13 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 			}
 		}
 
+		baseExpectedFail := baseEvals[task.ID].ExpectedFail
+		candidateEval := candEvals[task.ID]
+		candidateExpectedFail := candidateEval.ExpectedFail
+		redToGreen := task.Label != v1alpha1.ComparisonEvalLabelSkipped &&
+			task.Label != v1alpha1.ComparisonEvalLabelRunning &&
+			isRedToGreenEval(baseExpectedFail, candidateExpectedFail, task.BaseRate, task.CandidateRate, candidateEval.Phase, candidateEval.ErrorSamples)
+
 		rows = append(rows, ComparisonEvalRow{
 			ID:              task.ID,
 			EvalSet:         cmp.Or(candEvals[task.ID].EvalSet, baseEvals[task.ID].EvalSet),
@@ -1513,9 +1526,28 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 			DeltaValue:         task.Delta,
 			DeltaCI:            task.DeltaCI,
 			CostUSD:            costUSD,
+
+			BaseExpectedFail:      baseExpectedFail,
+			CandidateExpectedFail: candidateExpectedFail,
+			RedToGreen:            redToGreen,
 		})
 	}
 	return append(rows, candidateOnlyEvalRows(comp, baseRun, candRun, candRunName, seen, ref, linkNS)...)
+}
+
+// isRedToGreenEval reports whether an eval flipped from expectedFail on a non-passing baseline
+// to a completed, error-free, passing candidate without expectedFail.
+func isRedToGreenEval(baseExpectedFail, candidateExpectedFail bool, baseRate, candidateRate *float64, candidatePhase v1alpha1.EvalPhase, candidateErrorSamples int) bool {
+	if !baseExpectedFail || candidateExpectedFail || candidateErrorSamples > 0 {
+		return false
+	}
+	if candidatePhase != "" && candidatePhase != v1alpha1.EvalPhaseCompleted {
+		return false
+	}
+	if baseRate == nil || candidateRate == nil {
+		return false
+	}
+	return *baseRate < 1.0-1e-9 && *candidateRate >= 1.0-1e-9
 }
 
 // ComparisonSummaryData holds aggregate summary, headline, and footer data for a Comparison.
@@ -4042,6 +4074,7 @@ type EvalObservation struct {
 	CostSource      v1alpha1.CostSource
 	ErrorSamples    int
 	ErrorSummary    string
+	ExpectedFail    bool
 	ScoreStr        string
 	CIStr           string
 	Est             stats.Estimate
