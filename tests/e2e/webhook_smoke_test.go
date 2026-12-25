@@ -251,18 +251,12 @@ func runWebhookSmoke(t *testing.T, harness *Harness) {
 	}
 
 	pullURL := fmt.Sprintf("%s/github.com/gke-labs/eval-runner/pulls/305", uiBaseURL)
-	pullResp, err := http.Get(pullURL)
-	if err != nil {
-		t.Fatalf("failed to GET %s: %v", pullURL, err)
-	}
-	pullBody, err := io.ReadAll(pullResp.Body)
-	pullResp.Body.Close()
-	if pullResp.StatusCode != http.StatusOK {
-		t.Fatalf("pull detail page returned status %d: %s", pullResp.StatusCode, string(pullBody))
-	}
-	if !strings.Contains(string(pullBody), compName) {
-		t.Errorf("expected comparison %s in pull detail page, got:\n%s", compName, string(pullBody))
-	}
+	pollHTTPGet(t, pullURL, 15*time.Second, 200*time.Millisecond,
+		fmt.Sprintf("pull detail page containing %q", compName),
+		func(body string) bool {
+			return strings.Contains(body, compName)
+		},
+	)
 
 	// 8. Post signed pull_request closed event and assert Comparison and Candidate Run are deleted while Baseline Run is preserved
 	closedPayload := []byte(`{
@@ -458,23 +452,52 @@ func runWebhookSmoke(t *testing.T, harness *Harness) {
 
 	repoHash := consumer.RepoHash("gke-labs/eval-runner")
 	seriesURL := fmt.Sprintf("%s/series/%s/main?eval=smoke/task1", uiBaseURL, repoHash)
-	seriesResp, err := http.Get(seriesURL)
-	if err != nil {
-		t.Fatalf("failed to GET %s: %v", seriesURL, err)
-	}
-	seriesBody, err := io.ReadAll(seriesResp.Body)
-	seriesResp.Body.Close()
-	if seriesResp.StatusCode != http.StatusOK {
-		t.Fatalf("series page returned status %d: %s", seriesResp.StatusCode, string(seriesBody))
-	}
+	pollHTTPGet(t, seriesURL, 15*time.Second, 200*time.Millisecond,
+		"series page with commits d111111 and d222222 and 2 SVG circles",
+		func(body string) bool {
+			return strings.Contains(body, "d111111") &&
+				strings.Contains(body, "d222222") &&
+				strings.Count(body, "<circle ") == 2
+		},
+	)
+}
 
-	bodyStr := string(seriesBody)
-	if !strings.Contains(bodyStr, "d111111") || !strings.Contains(bodyStr, "d222222") {
-		t.Errorf("expected two commit rows (d111111, d222222) in series HTML, got:\n%s", bodyStr)
-	}
-	circleCount := strings.Count(bodyStr, "<circle ")
-	if circleCount != 2 {
-		t.Errorf("expected 2 SVG circles (points), got %d in body:\n%s", circleCount, bodyStr)
+// pollHTTPGet polls targetURL at pollInterval until timeout, succeeding when
+// the response is HTTP 200 and match(body) returns true.
+func pollHTTPGet(t *testing.T, targetURL string, timeout, pollInterval time.Duration, description string, match func(body string) bool) {
+	t.Helper()
+	client := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	var lastStatus int
+	var lastBody string
+	for {
+		resp, err := client.Get(targetURL)
+		if err != nil {
+			lastErr = err
+			lastStatus = 0
+			lastBody = ""
+		} else {
+			bodyBytes, readErr := io.ReadAll(resp.Body)
+			if closeErr := resp.Body.Close(); closeErr != nil {
+				t.Logf("failed to close response body for %s: %v", targetURL, closeErr)
+			}
+			lastStatus = resp.StatusCode
+			if readErr != nil {
+				lastErr = readErr
+				lastBody = ""
+			} else {
+				lastErr = nil
+				lastBody = string(bodyBytes)
+				if resp.StatusCode == http.StatusOK && match(lastBody) {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out after %v waiting for %s at %s (last status=%d, err=%v):\n%s", timeout, description, targetURL, lastStatus, lastErr, lastBody)
+		}
+		time.Sleep(pollInterval)
 	}
 }
 
