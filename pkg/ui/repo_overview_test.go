@@ -2812,12 +2812,16 @@ func TestRepoOverviewJSONEndpoint(t *testing.T) {
 		return recorder
 	}
 
-	// HTML advertises alternate .json link preserving query parameters.
+	// HTML advertises alternate links, visible Markdown link, and Copy Markdown button preserving query parameters.
 	htmlResp := get("/github.com/gke-labs/kube-agents?model=gemini-2.5-pro")
 	wantTag := `<link rel="alternate" type="application/json" href="/github.com/gke-labs/kube-agents.json?model=gemini-2.5-pro">`
 	wantMarkdownTag := `<link rel="alternate" type="text/markdown" href="/github.com/gke-labs/kube-agents.md?model=gemini-2.5-pro">`
-	if htmlResp.Code != http.StatusOK || !strings.Contains(htmlResp.Body.String(), wantTag) || !strings.Contains(htmlResp.Body.String(), wantMarkdownTag) {
-		t.Fatalf("GET HTML status=%d missing alternate links", htmlResp.Code)
+	wantCopyButton := `<button type="button" class="copy-md-btn" data-markdown-url="/github.com/gke-labs/kube-agents.md?model=gemini-2.5-pro" aria-live="polite">Copy Markdown</button>`
+	if htmlResp.Code != http.StatusOK || !strings.Contains(htmlResp.Body.String(), wantTag) || !strings.Contains(htmlResp.Body.String(), wantMarkdownTag) ||
+		!strings.Contains(htmlResp.Body.String(), wantCopyButton) ||
+		!strings.Contains(htmlResp.Body.String(), `<a href="/github.com/gke-labs/kube-agents.md?model=gemini-2.5-pro" style="color:var(--muted)">Markdown</a>`) ||
+		!strings.Contains(htmlResp.Body.String(), `document.querySelectorAll(".copy-md-btn[data-markdown-url]")`) {
+		t.Fatalf("GET HTML status=%d missing alternate links or Copy Markdown button", htmlResp.Code)
 	}
 
 	// Single-model .json returns clean RepoOverviewView JSON without HTML/SVG fields.
@@ -2873,6 +2877,15 @@ func TestRepoOverviewJSONEndpoint(t *testing.T) {
 	}
 
 	// Empty repo and invalid paths/namespaces.
+	emptyHTML := get("/github.com/gke-labs/empty-repo")
+	if emptyHTML.Code != http.StatusOK || !strings.Contains(emptyHTML.Body.String(), `<button type="button" class="copy-md-btn" data-markdown-url="/github.com/gke-labs/empty-repo.md" aria-live="polite">Copy Markdown</button>`) {
+		t.Errorf("empty repo HTML missing Copy Markdown button: status=%d", emptyHTML.Code)
+	}
+	filteredHTML := get("/github.com/gke-labs/kube-agents" + filterQuery)
+	wantFilteredURL := "/github.com/gke-labs/kube-agents.md?branch=release&amp;evalSet=core&amp;model=gemini-2.5-pro&amp;namespace=team-a&amp;q=broken&amp;sort=name&amp;status=failing&amp;suite=docs"
+	if filteredHTML.Code != http.StatusOK || !strings.Contains(filteredHTML.Body.String(), `<button type="button" class="copy-md-btn" data-markdown-url="`+wantFilteredURL+`" aria-live="polite">Copy Markdown</button>`) {
+		t.Errorf("filtered repo HTML missing exact Copy Markdown button: status=%d", filteredHTML.Code)
+	}
 	emptyJSON := get("/github.com/gke-labs/empty-repo.json")
 	var emptyView RepoOverviewView
 	if emptyJSON.Code != http.StatusOK || json.Unmarshal(emptyJSON.Body.Bytes(), &emptyView) != nil || !emptyView.IsEmpty {

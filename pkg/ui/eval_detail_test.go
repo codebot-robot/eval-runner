@@ -1774,7 +1774,7 @@ func TestRepoEvalDetail_JSONEndpoint(t *testing.T) {
 		return rec
 	}
 
-	// HTML advertises alternate links and subtle header Markdown/JSON links preserving query parameters.
+	// HTML advertises alternate links, subtle header Markdown/JSON links, and Copy Markdown button preserving query parameters.
 	htmlResp := get("/github.com/gke-labs/eval-runner/eval/docs/readme?branch=release&model=gemini-2.5-pro")
 	wantJSONHref := "/github.com/gke-labs/eval-runner/eval/docs/readme.json?branch=release&amp;model=gemini-2.5-pro"
 	wantMarkdownHref := "/github.com/gke-labs/eval-runner/eval/docs/readme.md?branch=release&amp;model=gemini-2.5-pro"
@@ -1782,8 +1782,10 @@ func TestRepoEvalDetail_JSONEndpoint(t *testing.T) {
 		!strings.Contains(htmlResp.Body.String(), `<link rel="alternate" type="application/json" href="`+wantJSONHref+`">`) ||
 		!strings.Contains(htmlResp.Body.String(), `href="`+wantJSONHref+`" style="font-size:13px;color:var(--muted)">JSON</a>`) ||
 		!strings.Contains(htmlResp.Body.String(), `<link rel="alternate" type="text/markdown" href="`+wantMarkdownHref+`">`) ||
-		!strings.Contains(htmlResp.Body.String(), `href="`+wantMarkdownHref+`" style="font-size:13px;color:var(--muted)">Markdown</a>`) {
-		t.Fatalf("HTML response (status=%d) missing expected JSON/Markdown links", htmlResp.Code)
+		!strings.Contains(htmlResp.Body.String(), `<button type="button" class="copy-md-btn" data-markdown-url="`+wantMarkdownHref+`" aria-live="polite">Copy Markdown</button>`) ||
+		!strings.Contains(htmlResp.Body.String(), `href="`+wantMarkdownHref+`" style="font-size:13px;color:var(--muted)">Markdown</a>`) ||
+		!strings.Contains(htmlResp.Body.String(), `document.querySelectorAll(".copy-md-btn[data-markdown-url]")`) {
+		t.Fatalf("HTML response (status=%d) missing expected JSON/Markdown links or Copy Markdown button", htmlResp.Code)
 	}
 
 	// Unfiltered multi-model .json returns model breakdown, commit history, and PR runs without HTML/SVG fields.
@@ -1899,7 +1901,8 @@ func TestRepoEvalDetail_JSONEndpoint(t *testing.T) {
 	)
 	literalMarkdownHTML := get("/github.com/gke-labs/eval-runner/eval/docs/notes.md")
 	if literalMarkdownHTML.Code != http.StatusOK || !strings.HasPrefix(literalMarkdownHTML.Header().Get("Content-Type"), "text/html") ||
-		!strings.Contains(literalMarkdownHTML.Body.String(), `href="/github.com/gke-labs/eval-runner/eval/docs/notes.md.md"`) {
+		!strings.Contains(literalMarkdownHTML.Body.String(), `href="/github.com/gke-labs/eval-runner/eval/docs/notes.md.md"`) ||
+		!strings.Contains(literalMarkdownHTML.Body.String(), `<button type="button" class="copy-md-btn" data-markdown-url="/github.com/gke-labs/eval-runner/eval/docs/notes.md.md" aria-live="polite">Copy Markdown</button>`) {
 		t.Fatalf("literal .md eval HTML failed: status=%d ct=%q", literalMarkdownHTML.Code, literalMarkdownHTML.Header().Get("Content-Type"))
 	}
 	checkMarkdown("/github.com/gke-labs/eval-runner/eval/docs/notes.md.md", "# docs/notes.md", "- **Score:** **1.00**")
