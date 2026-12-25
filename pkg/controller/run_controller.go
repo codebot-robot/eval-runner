@@ -1488,9 +1488,12 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if isTerminal {
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		teardownStartedAt := r.now()
-		deleteErr := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name)
-		if deleteErr != nil {
-			logger.Error(deleteErr, "failed to delete leftover sandboxes for terminal run", "sandbox", sandboxName)
+		var deleteErr error
+		if r.needsTerminalSandboxCleanup(ctx, &run) {
+			deleteErr = r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name)
+			if deleteErr != nil {
+				logger.Error(deleteErr, "failed to delete leftover sandboxes for terminal run", "sandbox", sandboxName)
+			}
 		}
 		gcpDeleteErr := r.deleteAllGCPProjectsForRun(ctx, &run)
 		if gcpDeleteErr != nil {
@@ -2740,6 +2743,40 @@ func (r *RunReconciler) createSandboxClient(ctx context.Context, run *v1alpha1.R
 		sandboxclient.WithWorkspaceRoot(discovery.SandboxWorkspaceRootForPod(pod)),
 	)
 	return factory.NewClient(endpoint, opts...)
+}
+
+func (r *RunReconciler) needsTerminalSandboxCleanup(ctx context.Context, run *v1alpha1.Run) bool {
+	if hasActiveEvalSetPoolSandboxes(run.Status.EvalSetPools) {
+		return true
+	}
+	discoverySandboxKey := types.NamespacedName{
+		Namespace: r.sandboxNamespace(),
+		Name:      discovery.SandboxNameForRun(run.Name),
+	}
+	if _, hasAuthToken := r.getAuthToken(discoverySandboxKey.String()); hasAuthToken {
+		return true
+	}
+	if r.Client == nil {
+		return true
+	}
+	runNamespace := run.Namespace
+	if runNamespace == "" {
+		runNamespace = discovery.DefaultControllerNamespace
+	}
+	var sandboxList sandboxv1beta1.SandboxList
+	if err := r.Client.List(ctx, &sandboxList, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
+		discovery.LabelRunName:      run.Name,
+		discovery.LabelRunNamespace: runNamespace,
+	}); err != nil {
+		log.FromContext(ctx).Error(err, "failed to list cached sandboxes for terminal run; falling back to uncached cleanup", "run", run.Name)
+		return true
+	}
+	for i := range sandboxList.Items {
+		if !discovery.IsParkedEvalSetSandbox(&sandboxList.Items[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespace, runName string) error {

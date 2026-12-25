@@ -773,6 +773,154 @@ func TestReconcileTerminalRunWithLeftoverSandboxRemovesSandbox(t *testing.T) {
 	}
 }
 
+func TestReconcileTerminalRunCleanupFastPath(t *testing.T) {
+	scheme := setupScheme(t)
+	now := metav1.NewTime(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+
+	cases := []struct {
+		name               string
+		configureRun       func(*v1alpha1.Run)
+		withLeftover       bool
+		trackDiscoveryAuth bool
+		wantCachedLists    int
+		wantUncachedLists  int
+		wantSecretDeletes  int
+		checkAfter         func(t *testing.T, reconciler *RunReconciler, baseClient client.Client, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox)
+	}{
+		{
+			name:              "idle terminal run skips uncached list and secret deletes",
+			wantCachedLists:   1,
+			wantUncachedLists: 0,
+			wantSecretDeletes: 0,
+		},
+		{
+			name:              "leftover cached sandbox triggers full cleanup",
+			withLeftover:      true,
+			wantCachedLists:   1,
+			wantUncachedLists: 1,
+			wantSecretDeletes: 2,
+			checkAfter: func(t *testing.T, _ *RunReconciler, baseClient client.Client, _ *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox) {
+				var remaining sandboxv1beta1.Sandbox
+				if err := baseClient.Get(t.Context(), types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}, &remaining); !apierrors.IsNotFound(err) {
+					t.Errorf("expected leftover sandbox to be deleted, got err: %v", err)
+				}
+			},
+		},
+		{
+			name: "active evalSetPools sandbox triggers full cleanup and clears status",
+			configureRun: func(run *v1alpha1.Run) {
+				run.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{{
+					Name: "suite",
+					Sandboxes: []v1alpha1.EvalSetSandboxStatus{
+						{SandboxID: "1", SandboxName: "evalset-" + run.Name + "-suite-1", State: v1alpha1.EvalSetSandboxStateIdle},
+					},
+				}}
+			},
+			wantCachedLists:   0,
+			wantUncachedLists: 1,
+			wantSecretDeletes: 2,
+			checkAfter: func(t *testing.T, _ *RunReconciler, baseClient client.Client, run *v1alpha1.Run, _ *sandboxv1beta1.Sandbox) {
+				var updated v1alpha1.Run
+				if err := baseClient.Get(t.Context(), types.NamespacedName{Namespace: run.Namespace, Name: run.Name}, &updated); err != nil {
+					t.Fatalf("get updated Run: %v", err)
+				}
+				if hasActiveEvalSetPoolSandboxes(updated.Status.EvalSetPools) {
+					t.Errorf("expected EvalSetPools sandboxes to be cleared, got %+v", updated.Status.EvalSetPools)
+				}
+			},
+		},
+		{
+			name:               "tracked discovery auth token triggers full cleanup",
+			trackDiscoveryAuth: true,
+			wantCachedLists:    0,
+			wantUncachedLists:  1,
+			wantSecretDeletes:  2,
+			checkAfter: func(t *testing.T, reconciler *RunReconciler, _ client.Client, run *v1alpha1.Run, _ *sandboxv1beta1.Sandbox) {
+				discoveryKey := types.NamespacedName{Namespace: "eval-runner-sandbox", Name: discovery.SandboxNameForRun(run.Name)}
+				if _, ok := reconciler.getAuthToken(discoveryKey.String()); ok {
+					t.Errorf("expected tracked discovery auth token to be evicted")
+				}
+			},
+		},
+		{
+			name: "deleting terminal run always runs uncached cleanup",
+			configureRun: func(run *v1alpha1.Run) {
+				run.DeletionTimestamp = &now
+				run.Finalizers = []string{v1alpha1.FinalizerDiscoverySandbox}
+			},
+			wantCachedLists:   0,
+			wantUncachedLists: 1,
+			wantSecretDeletes: 2,
+		},
+	}
+
+	for i, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			run := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("run-terminal-%d", i), Namespace: "eval-runner"},
+				Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://git-server/repo.git", Commit: "abc1234"}},
+				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted},
+			}
+			if testCase.configureRun != nil {
+				testCase.configureRun(run)
+			}
+			objects := []client.Object{run}
+			var leftover *sandboxv1beta1.Sandbox
+			if testCase.withLeftover {
+				leftover = discovery.BuildSandbox(run, "eval-runner-sandbox", discovery.AuthTokenDigest("test"))
+				objects = append(objects, leftover)
+			}
+			baseClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&v1alpha1.Run{}).Build()
+
+			var cachedSandboxLists, uncachedSandboxLists, secretDeletes int
+			cachedClient := interceptor.NewClient(baseClient, interceptor.Funcs{
+				List: func(ctx context.Context, kubeClient client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*sandboxv1beta1.SandboxList); ok {
+						cachedSandboxLists++
+					}
+					return kubeClient.List(ctx, list, opts...)
+				},
+				Delete: func(ctx context.Context, kubeClient client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*corev1.Secret); ok {
+						secretDeletes++
+					}
+					return kubeClient.Delete(ctx, obj, opts...)
+				},
+			})
+			uncachedReader := interceptor.NewClient(baseClient, interceptor.Funcs{
+				List: func(ctx context.Context, kubeClient client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*sandboxv1beta1.SandboxList); ok {
+						uncachedSandboxLists++
+					}
+					return kubeClient.List(ctx, list, opts...)
+				},
+			})
+			reconciler := &RunReconciler{
+				Client: cachedClient, APIReader: uncachedReader, Scheme: scheme,
+				ControllerNamespace: "eval-runner", SandboxNamespace: "eval-runner-sandbox",
+				SandboxClient: &sandboxclient.FakeClient{},
+			}
+			if testCase.trackDiscoveryAuth {
+				discoveryKey := types.NamespacedName{Namespace: "eval-runner-sandbox", Name: discovery.SandboxNameForRun(run.Name)}
+				reconciler.setAuthToken(discoveryKey.String(), "secret-token")
+			}
+
+			req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+			if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+				t.Fatalf("Reconcile error: %v", err)
+			}
+			if cachedSandboxLists != testCase.wantCachedLists || uncachedSandboxLists != testCase.wantUncachedLists || secretDeletes != testCase.wantSecretDeletes {
+				t.Errorf("calls (cachedList=%d, uncachedList=%d, secretDelete=%d), want (%d, %d, %d)",
+					cachedSandboxLists, uncachedSandboxLists, secretDeletes,
+					testCase.wantCachedLists, testCase.wantUncachedLists, testCase.wantSecretDeletes)
+			}
+			if testCase.checkAfter != nil {
+				testCase.checkAfter(t, reconciler, baseClient, run, leftover)
+			}
+		})
+	}
+}
+
 func TestReconcileStatusUpdateConflictDoesNotRerunDiscovery(t *testing.T) {
 	scheme := setupScheme(t)
 
