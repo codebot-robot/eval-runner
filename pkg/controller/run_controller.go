@@ -2835,25 +2835,32 @@ func taskRequiresDinD(task v1alpha1.ManifestEval) bool {
 	return resourcesRequire(task.Resources, v1alpha1.ResourceTypeDocker) || taskRequiresKindCluster(task)
 }
 
-func capPendingKindTasks(
+func capPendingStandaloneTasks(
 	tasks []v1alpha1.EvalStatus,
 	manifestTasksByID map[string]v1alpha1.ManifestEval,
 	prebuildsByEval map[string][]string,
 	prebuildPhases map[string]v1alpha1.PrebuildPhase,
+	maxPlainTasks int,
 	maxKindTasks int,
 ) []v1alpha1.EvalStatus {
 	filtered := make([]v1alpha1.EvalStatus, 0, len(tasks))
-	keptKind := 0
+	keptPlain, keptKind := 0, 0
 	for _, task := range tasks {
-		manifestTask := manifestTasksByID[task.ID]
-		if task.Phase == v1alpha1.EvalPhasePending && taskRequiresDinD(manifestTask) {
+		if task.Phase == v1alpha1.EvalPhasePending {
 			if requiredPrebuilds := prebuildsByEval[task.ID]; len(requiredPrebuilds) > 0 && !arePrebuildsReady(requiredPrebuilds, prebuildPhases) {
 				continue
 			}
-			if keptKind >= maxKindTasks {
-				continue
+			if taskRequiresDinD(manifestTasksByID[task.ID]) {
+				if keptKind >= maxKindTasks {
+					continue
+				}
+				keptKind++
+			} else {
+				if keptPlain >= maxPlainTasks {
+					continue
+				}
+				keptPlain++
 			}
-			keptKind++
 		}
 		filtered = append(filtered, task)
 	}
@@ -2883,6 +2890,10 @@ func isActiveKindSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
 		sandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] == "true"
 }
 
+func isActivePlainEvalSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
+	return isActiveEvalSandbox(sandbox) && !isActiveKindSandbox(sandbox)
+}
+
 func (r *RunReconciler) countActiveSandboxes(ctx context.Context, match func(*sandboxv1beta1.Sandbox) bool) (int, error) {
 	var allSandboxes sandboxv1beta1.SandboxList
 	if err := r.uncachedReader().List(ctx, &allSandboxes, client.InNamespace(r.sandboxNamespace())); err != nil {
@@ -2899,6 +2910,10 @@ func (r *RunReconciler) countActiveSandboxes(ctx context.Context, match func(*sa
 
 func (r *RunReconciler) countActiveEvalSandboxes(ctx context.Context) (int, error) {
 	return r.countActiveSandboxes(ctx, isActiveEvalSandbox)
+}
+
+func (r *RunReconciler) countActivePlainEvalSandboxes(ctx context.Context) (int, error) {
+	return r.countActiveSandboxes(ctx, isActivePlainEvalSandbox)
 }
 
 func (r *RunReconciler) countActiveKindSandboxes(ctx context.Context) (int, error) {
@@ -4000,22 +4015,22 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 		availableSlots -= adoptedCount
 		if adoptedCount > 0 && availableSlots > 0 {
-			remainingAllocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableSlots, nil)
+			remainingAllocations := r.planSlotAllocations(run, evalSetPlan, fullEvalSlotBudget(availableSlots), nil)
 			availableSlots = min(availableSlots, len(remainingAllocations.taskSetBootOrder)+remainingAllocations.standaloneSlots)
 		}
 	}
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
-	availableSlots, availableKindSlots, releaseEvalSlots, reserveErr := poolScheduler.reserveEvalSlots(ctx, evalSetPlan, availableSlots)
+	slotBudget, releaseEvalSlots, reserveErr := poolScheduler.reserveEvalSlots(ctx, evalSetPlan, availableSlots)
 	if reserveErr != nil {
 		return ctrl.Result{}, reserveErr
 	}
 	defer releaseEvalSlots()
-	if availableSlots > 0 {
+	if slotBudget.totalSlots > 0 {
 		var evalAffinity map[string]string
 		if countPendingEvals(standaloneTasks) > 1 {
 			evalAffinity = poolScheduler.evalAffinityForRun(ctx, run)
 		}
-		allocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableKindSlots, evalAffinity)
+		allocations := r.planSlotAllocations(run, evalSetPlan, slotBudget, evalAffinity)
 		if len(allocations.taskSetBootOrder) > 0 {
 			if bootErr := r.bootEvalSetSandboxes(ctx, req, run, evalSetPlan, allocations.taskSetBootOrder, &taskSetResult, poolScheduler); bootErr != nil {
 				return ctrl.Result{}, bootErr
@@ -4029,8 +4044,8 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
 			requiredPrebuildsByEval := evalSetPlan.requiredPrebuildsByEvalID
 			candidateStandaloneTasks := r.rankPendingEvals(run, standaloneTasks, evalSetPlan.manifestTasksByID, evalAffinity, false)
-			if allocations.standaloneKindSlots < allocations.standaloneSlots {
-				candidateStandaloneTasks = capPendingKindTasks(candidateStandaloneTasks, evalSetPlan.manifestTasksByID, requiredPrebuildsByEval, prebuildPhases, allocations.standaloneKindSlots)
+			if allocations.standalonePlainSlots < allocations.standaloneSlots || allocations.standaloneKindSlots < allocations.standaloneSlots {
+				candidateStandaloneTasks = capPendingStandaloneTasks(candidateStandaloneTasks, evalSetPlan.manifestTasksByID, requiredPrebuildsByEval, prebuildPhases, allocations.standalonePlainSlots, allocations.standaloneKindSlots)
 			}
 			pendingDecisions := decidePendingTasks(
 				candidateStandaloneTasks,

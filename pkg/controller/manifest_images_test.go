@@ -760,7 +760,7 @@ func TestManifestImages_GatesEvalSetOnAllActiveImagesRewritesPrebuildAndAvoidsSl
 			},
 		},
 	}
-	allocations := reconciler.planSlotAllocations(slotRun, buildEvalSetPlan(slotManifest), 2, 2, nil)
+	allocations := reconciler.planSlotAllocations(slotRun, buildEvalSetPlan(slotManifest), fullEvalSlotBudget(2), nil)
 	if allocations.standaloneSlots != 0 || len(allocations.taskSetBootOrder) != 2 {
 		t.Errorf("allocations = %+v, want standaloneSlots=0 and 2 ready-suite slots", allocations)
 	}

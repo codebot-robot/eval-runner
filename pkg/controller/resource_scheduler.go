@@ -64,11 +64,20 @@ type resourceScheduler struct {
 	comparisonsByCandidateRun map[string]*v1alpha1.Comparison
 }
 
+type evalSlotBudget struct {
+	totalSlots int
+	plainSlots int
+	kindSlots  int
+}
+
+func fullEvalSlotBudget(slots int) evalSlotBudget {
+	return evalSlotBudget{totalSlots: slots, plainSlots: slots, kindSlots: slots}
+}
+
 func (r *RunReconciler) newResourceScheduler(run *v1alpha1.Run) *resourceScheduler {
 	var pools []resourcePool
-	// List specialized pools before the universal sandbox pool so warm-sandbox
-	// yielding frees narrow pools first and avoids over-yielding plain sandboxes.
-	if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 {
+	maxKindSandboxes := r.maxParallelKindSandboxes()
+	if maxKindSandboxes > 0 {
 		pools = append(pools, resourcePool{
 			name: resourcePoolDinD, limit: maxKindSandboxes, reserved: &r.reservedKindSlots,
 			countActive: r.countActiveKindSandboxes, matchSandbox: isActiveKindSandbox,
@@ -76,11 +85,21 @@ func (r *RunReconciler) newResourceScheduler(run *v1alpha1.Run) *resourceSchedul
 		})
 	}
 	if globalMax := r.globalMaxParallelEvals(); globalMax > 0 {
-		pools = append(pools, resourcePool{
+		sandboxPool := resourcePool{
 			name: v1alpha1.ResourceTypeSandbox, limit: globalMax, reserved: &r.reservedEvalSlots,
 			countActive: r.countActiveEvalSandboxes, matchSandbox: isActiveEvalSandbox,
-			matchesEval: func(v1alpha1.ManifestEval) bool { return true }, matchesEvalSet: func(v1alpha1.ManifestEvalSet) bool { return true },
-		})
+			matchesEval:    func(v1alpha1.ManifestEval) bool { return true },
+			matchesEvalSet: func(v1alpha1.ManifestEvalSet) bool { return true },
+		}
+		// When a dedicated DinD cap is configured, isolate the sandbox pool to
+		// non-DinD sandboxes so plain-sandbox bursts do not starve DinD/kind nodes.
+		if maxKindSandboxes > 0 {
+			sandboxPool.countActive = r.countActivePlainEvalSandboxes
+			sandboxPool.matchSandbox = isActivePlainEvalSandbox
+			sandboxPool.matchesEval = func(eval v1alpha1.ManifestEval) bool { return !taskRequiresDinD(eval) }
+			sandboxPool.matchesEvalSet = func(evalSet v1alpha1.ManifestEvalSet) bool { return !evalSetRequiresDinD(evalSet) }
+		}
+		pools = append(pools, sandboxPool)
 	}
 	return &resourceScheduler{reconciler: r, run: run, pools: pools}
 }
@@ -414,39 +433,56 @@ func countMatchingPendingEvals(evals []v1alpha1.EvalStatus, manifestEvalsByID ma
 }
 
 // reserveEvalSlots reserves free slots across configured finite resource pools
-// for pending evals, returning permitted overall (sandbox) and DinD slot budgets.
-func (s *resourceScheduler) reserveEvalSlots(ctx context.Context, plan *evalSetPlan, availableSlots int) (int, int, func(), error) {
+// for pending evals, returning permitted total, plain, and DinD slot budgets.
+func (s *resourceScheduler) reserveEvalSlots(ctx context.Context, plan *evalSetPlan, availableSlots int) (evalSlotBudget, func(), error) {
 	if availableSlots <= 0 {
-		return 0, 0, func() {}, nil
+		return evalSlotBudget{}, func() {}, nil
 	}
-	var releases []func()
-	grantedSandbox := availableSlots
-	if pool, exists := s.poolByName(v1alpha1.ResourceTypeSandbox); exists {
-		pendingCount := countMatchingPendingEvals(s.run.Status.Evals, plan.manifestTasksByID, pool.matchesEval)
+	sandboxPool, hasSandboxPool := s.poolByName(v1alpha1.ResourceTypeSandbox)
+	dindPool, hasDinDPool := s.poolByName(resourcePoolDinD)
+	if !hasDinDPool {
+		if !hasSandboxPool {
+			return fullEvalSlotBudget(availableSlots), func() {}, nil
+		}
+		pendingCount := countMatchingPendingEvals(s.run.Status.Evals, plan.manifestTasksByID, sandboxPool.matchesEval)
 		if pendingCount == 0 {
-			return 0, 0, func() {}, nil
+			return evalSlotBudget{}, func() {}, nil
 		}
-		granted, release, err := s.reserveEvalPoolSlots(ctx, plan, pool, min(grantedSandbox, pendingCount))
+		granted, release, err := s.reserveEvalPoolSlots(ctx, plan, sandboxPool, min(availableSlots, pendingCount))
 		if err != nil {
-			return 0, 0, nil, err
+			return evalSlotBudget{}, nil, err
 		}
-		releases, grantedSandbox = append(releases, release), granted
+		return fullEvalSlotBudget(granted), release, nil
 	}
-	if grantedSandbox <= 0 {
-		return 0, 0, combineReleases(releases), nil
-	}
-	grantedKind := grantedSandbox
-	if pool, exists := s.poolByName(resourcePoolDinD); exists {
-		if pendingKindCount := countMatchingPendingEvals(s.run.Status.Evals, plan.manifestTasksByID, pool.matchesEval); pendingKindCount > 0 {
-			granted, release, err := s.reserveEvalPoolSlots(ctx, plan, pool, min(grantedSandbox, pendingKindCount))
+
+	var releases []func()
+	grantedPlain := availableSlots
+	if hasSandboxPool {
+		if pendingPlainCount := countMatchingPendingEvals(s.run.Status.Evals, plan.manifestTasksByID, sandboxPool.matchesEval); pendingPlainCount > 0 {
+			granted, release, err := s.reserveEvalPoolSlots(ctx, plan, sandboxPool, min(availableSlots, pendingPlainCount))
 			if err != nil {
-				combineReleases(releases)()
-				return 0, 0, nil, err
+				return evalSlotBudget{}, nil, err
 			}
-			releases, grantedKind = append(releases, release), granted
+			releases, grantedPlain = append(releases, release), granted
+		} else {
+			grantedPlain = 0
 		}
 	}
-	return grantedSandbox, grantedKind, combineReleases(releases), nil
+	grantedKind := 0
+	if pendingKindCount := countMatchingPendingEvals(s.run.Status.Evals, plan.manifestTasksByID, dindPool.matchesEval); pendingKindCount > 0 {
+		granted, release, err := s.reserveEvalPoolSlots(ctx, plan, dindPool, min(availableSlots, pendingKindCount))
+		if err != nil {
+			combineReleases(releases)()
+			return evalSlotBudget{}, nil, err
+		}
+		releases, grantedKind = append(releases, release), granted
+	}
+	totalSlots := min(availableSlots, grantedPlain+grantedKind)
+	return evalSlotBudget{
+		totalSlots: totalSlots,
+		plainSlots: min(grantedPlain, totalSlots),
+		kindSlots:  min(grantedKind, totalSlots),
+	}, combineReleases(releases), nil
 }
 
 func (s *resourceScheduler) reserveEvalPoolSlots(ctx context.Context, plan *evalSetPlan, pool resourcePool, desiredSlots int) (int, func(), error) {

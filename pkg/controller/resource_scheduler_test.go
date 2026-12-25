@@ -87,6 +87,7 @@ func TestResourceSlotRanking_Reserve(t *testing.T) {
 	}}
 	prKindManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "k1", Resources: kindResources}}}
 	prPlainManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "p1", Resources: plainResources}}}
+	prMixedManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "k1", Resources: kindResources}, {ID: "p1", Resources: plainResources}}}
 	baseline := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{Name: "baseline", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}},
 		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{
@@ -104,28 +105,31 @@ func TestResourceSlotRanking_Reserve(t *testing.T) {
 		globalMax         int
 		maxKind           int
 		prManifest        *v1alpha1.Manifest
-		prEvalID          string
+		prEvalIDs         []string
 		prSuperseded      bool
 		reservedEvalSlots int
 		reservedKindSlots int
-		wantSandbox       int
-		wantKind          int
+		wantBudget        evalSlotBudget
 		wantRunListCalls  int
 		wantLogContains   []string
 	}{
-		{name: "dind defers for PR and claims leftovers", maxKind: 3, prManifest: prKindManifest, prEvalID: "k1", wantSandbox: 4, wantKind: 2, wantRunListCalls: 1, wantLogContains: []string{"dind", "waiting eval-runner/pr-42/eval/k1"}},
-		{name: "dind accounts for reservedKindSlots", maxKind: 3, prManifest: prKindManifest, prEvalID: "k1", reservedKindSlots: 1, wantSandbox: 4, wantKind: 1, wantRunListCalls: 1},
-		{name: "dind returns zero when cluster is full", maxKind: 3, prManifest: prKindManifest, prEvalID: "k1", reservedKindSlots: 3, wantSandbox: 4, wantKind: 0, wantRunListCalls: 1},
-		{name: "dind ignores superseded PR", maxKind: 3, prManifest: prKindManifest, prEvalID: "k1", prSuperseded: true, wantSandbox: 4, wantKind: 3, wantRunListCalls: 1},
-		{name: "sandbox defers for PR plain eval", globalMax: 3, prManifest: prPlainManifest, prEvalID: "p1", wantSandbox: 2, wantKind: 2, wantRunListCalls: 1, wantLogContains: []string{"sandbox", "waiting eval-runner/pr-42/eval/p1"}},
-		{name: "sandbox accounts for reservedEvalSlots", globalMax: 3, prManifest: prPlainManifest, prEvalID: "p1", reservedEvalSlots: 1, wantSandbox: 1, wantKind: 1, wantRunListCalls: 1},
-		{name: "both pools defer and scan runs once", globalMax: 3, maxKind: 2, prManifest: prKindManifest, prEvalID: "k1", wantSandbox: 2, wantKind: 1, wantRunListCalls: 1, wantLogContains: []string{"sandbox", "dind"}},
-		{name: "unset limits skip run scan", prManifest: prKindManifest, prEvalID: "k1", wantSandbox: 4, wantKind: 4, wantRunListCalls: 0},
+		{name: "dind defers for PR and claims leftovers", maxKind: 3, prManifest: prKindManifest, prEvalIDs: []string{"k1"}, wantBudget: evalSlotBudget{totalSlots: 4, plainSlots: 4, kindSlots: 2}, wantRunListCalls: 1, wantLogContains: []string{"dind", "waiting eval-runner/pr-42/eval/k1"}},
+		{name: "dind accounts for reservedKindSlots", maxKind: 3, prManifest: prKindManifest, prEvalIDs: []string{"k1"}, reservedKindSlots: 1, wantBudget: evalSlotBudget{totalSlots: 4, plainSlots: 4, kindSlots: 1}, wantRunListCalls: 1},
+		{name: "dind returns zero when cluster is full", maxKind: 3, prManifest: prKindManifest, prEvalIDs: []string{"k1"}, reservedKindSlots: 3, wantBudget: evalSlotBudget{totalSlots: 4, plainSlots: 4, kindSlots: 0}, wantRunListCalls: 1},
+		{name: "dind ignores superseded PR", maxKind: 3, prManifest: prKindManifest, prEvalIDs: []string{"k1"}, prSuperseded: true, wantBudget: evalSlotBudget{totalSlots: 4, plainSlots: 4, kindSlots: 3}, wantRunListCalls: 1},
+		{name: "sandbox defers for PR plain eval", globalMax: 3, prManifest: prPlainManifest, prEvalIDs: []string{"p1"}, wantBudget: fullEvalSlotBudget(2), wantRunListCalls: 1, wantLogContains: []string{"sandbox", "waiting eval-runner/pr-42/eval/p1"}},
+		{name: "sandbox accounts for reservedEvalSlots", globalMax: 3, prManifest: prPlainManifest, prEvalIDs: []string{"p1"}, reservedEvalSlots: 1, wantBudget: fullEvalSlotBudget(1), wantRunListCalls: 1},
+		{name: "both pools defer independently and scan runs once", globalMax: 1, maxKind: 2, prManifest: prMixedManifest, prEvalIDs: []string{"k1", "p1"}, wantBudget: evalSlotBudget{totalSlots: 1, plainSlots: 0, kindSlots: 1}, wantRunListCalls: 1, wantLogContains: []string{"sandbox", "dind"}},
+		{name: "unset limits skip run scan", prManifest: prKindManifest, prEvalIDs: []string{"k1"}, wantBudget: fullEvalSlotBudget(4), wantRunListCalls: 0},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
+			prEvals := make([]v1alpha1.EvalStatus, len(testCase.prEvalIDs))
+			for i, evalID := range testCase.prEvalIDs {
+				prEvals[i] = v1alpha1.EvalStatus{ID: evalID, Phase: v1alpha1.EvalPhasePending}
+			}
 			prRun := &v1alpha1.Run{
 				ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "42"}},
-				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: testCase.prEvalID, Phase: v1alpha1.EvalPhasePending}}},
+				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: prEvals},
 			}
 			if testCase.prSuperseded {
 				prRun.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionTypeSuperseded, Status: metav1.ConditionTrue, Reason: "Superseded"}}
@@ -153,13 +157,13 @@ func TestResourceSlotRanking_Reserve(t *testing.T) {
 			var logs []string
 			ctx := log.IntoContext(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
 			poolScheduler := reconciler.newResourceScheduler(baseline)
-			grantedSandbox, grantedKind, release, err := poolScheduler.reserveEvalSlots(ctx, buildEvalSetPlan(baseManifest), 4)
+			budget, release, err := poolScheduler.reserveEvalSlots(ctx, buildEvalSetPlan(baseManifest), 4)
 			if err != nil {
 				t.Fatalf("reserveEvalSlots: %v", err)
 			}
 			defer release()
-			if grantedSandbox != testCase.wantSandbox || grantedKind != testCase.wantKind || runListCalls != testCase.wantRunListCalls {
-				t.Fatalf("got (sandbox=%d kind=%d runLists=%d), want (%d %d %d)", grantedSandbox, grantedKind, runListCalls, testCase.wantSandbox, testCase.wantKind, testCase.wantRunListCalls)
+			if budget != testCase.wantBudget || runListCalls != testCase.wantRunListCalls {
+				t.Fatalf("got (budget=%+v runLists=%d), want (%+v %d)", budget, runListCalls, testCase.wantBudget, testCase.wantRunListCalls)
 			}
 			joinedLogs := strings.Join(logs, "\n")
 			for _, snippet := range testCase.wantLogContains {
@@ -381,8 +385,8 @@ func TestResourceSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 	reconciler.Client = fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Run{}).WithObjects(baseRun, prRun).Build()
 	reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, prManifest)
 	reconciler.Config.MaxParallelKindSandboxes = 1
-	if _, grantedKind, release, err := reconciler.newResourceScheduler(baseRun).reserveEvalSlots(t.Context(), buildEvalSetPlan(manifest), 4); err != nil || grantedKind != 0 {
-		t.Fatalf("reserveEvalSlots = (kind=%d, %v), want (0, nil)", grantedKind, err)
+	if budget, release, err := reconciler.newResourceScheduler(baseRun).reserveEvalSlots(t.Context(), buildEvalSetPlan(manifest), 4); err != nil || budget.kindSlots != 0 {
+		t.Fatalf("reserveEvalSlots = (kind=%d, %v), want (0, nil)", budget.kindSlots, err)
 	} else {
 		release()
 	}
@@ -470,7 +474,7 @@ func TestPooledResourceScheduling(t *testing.T) {
 	var logs []string
 	ctx := log.IntoContext(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 1}))
 	poolScheduler := reconciler.newResourceScheduler(baseline)
-	_, _, releaseSandbox, errSandbox := poolScheduler.reserveEvalSlots(ctx, basePlan, 4)
+	_, releaseSandbox, errSandbox := poolScheduler.reserveEvalSlots(ctx, basePlan, 4)
 	allowedFirst, releaseFirst, errFirst := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[0], baseManifest.Evals[0], "", 0, false))
 	allowedSecond, releaseSecond, errSecond := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[1], baseManifest.Evals[1], "", 0, false))
 	evalSetAction, ok := reconciler.evalSetBootAction(baseline, basePlan, "gke-set", &evalSetPool{taskSetName: "gke-set"}, nil, 0, nil)
@@ -557,13 +561,13 @@ func TestResourceScheduling_PullRequestAffinity(t *testing.T) {
 	reconciler.SetCachedManifest(otherSeedRun.Namespace, otherSeedRun.Name, alwaysManifest)
 	reconciler.SetCachedManifest(unmatchedRun.Namespace, unmatchedRun.Name, unmatchedManifest)
 
-	_, grantedUnmatched, releaseUnmatched, errUnmatched := reconciler.newResourceScheduler(unmatchedRun).reserveEvalSlots(ctx, buildEvalSetPlan(unmatchedManifest), 4)
+	unmatchedBudget, releaseUnmatched, errUnmatched := reconciler.newResourceScheduler(unmatchedRun).reserveEvalSlots(ctx, buildEvalSetPlan(unmatchedManifest), 4)
 	releaseUnmatched()
 	unmatchedComparisonLists := comparisonListCalls
-	_, grantedMatched, releaseMatched, errMatched := reconciler.newResourceScheduler(matchedRun).reserveEvalSlots(ctx, buildEvalSetPlan(matchedManifest), 4)
+	matchedBudget, releaseMatched, errMatched := reconciler.newResourceScheduler(matchedRun).reserveEvalSlots(ctx, buildEvalSetPlan(matchedManifest), 4)
 	releaseMatched()
-	if errUnmatched != nil || errMatched != nil || grantedUnmatched != 0 || grantedMatched != 1 || unmatchedComparisonLists != 1 {
-		t.Fatalf("slot affinity: unmatched=(%d %v) matched=(%d %v) comparisonLists=%d", grantedUnmatched, errUnmatched, grantedMatched, errMatched, unmatchedComparisonLists)
+	if errUnmatched != nil || errMatched != nil || unmatchedBudget.kindSlots != 0 || matchedBudget.kindSlots != 1 || unmatchedComparisonLists != 1 {
+		t.Fatalf("slot affinity: unmatched=(%d %v) matched=(%d %v) comparisonLists=%d", unmatchedBudget.kindSlots, errUnmatched, matchedBudget.kindSlots, errMatched, unmatchedComparisonLists)
 	}
 
 	prebuildManifest := &v1alpha1.Manifest{
@@ -657,7 +661,7 @@ func TestRankPendingEvals_WithinRun(t *testing.T) {
 			{ID: "standalone-plain", Phase: v1alpha1.EvalPhasePending}, {ID: "standalone-kind", Phase: v1alpha1.EvalPhasePending},
 		}},
 	}
-	if allocations := pureReconciler.planSlotAllocations(slotRun, buildEvalSetPlan(slotManifest), 2, 1, map[string]string{
+	if allocations := pureReconciler.planSlotAllocations(slotRun, buildEvalSetPlan(slotManifest), evalSlotBudget{totalSlots: 2, plainSlots: 2, kindSlots: 1}, map[string]string{
 		"standalone-plain": v1alpha1.ComparisonEvalAffinityUnmatched, "standalone-kind": v1alpha1.ComparisonEvalAffinityMatched,
 	}); allocations.standaloneSlots != 1 || allocations.standaloneKindSlots != 1 {
 		t.Fatalf("planSlotAllocations = %+v, want standaloneSlots=1 standaloneKindSlots=1", allocations)
@@ -801,9 +805,9 @@ func TestParkedWarmSandboxPressureReclamation(t *testing.T) {
 	// 1. Counts include parked sandboxes; saturated dind pool reclaims oldest DinD parked sandbox + secrets without holding evalSlotsMu.
 	evalCount, evalErr := reconciler.countActiveEvalSandboxes(ctx)
 	kindCount, kindErr := reconciler.countActiveKindSandboxes(ctx)
-	_, grantedKind, releaseKind, err := reconciler.newResourceScheduler(baselineRun).reserveEvalSlots(ctx, buildEvalSetPlan(kindManifest), 1)
-	if evalErr != nil || evalCount != 4 || kindErr != nil || kindCount != 3 || err != nil || grantedKind != 1 {
-		t.Fatalf("dind reserve = (eval=%d/%v kind=%d/%v granted=%d/%v), want (4, 3, 1)", evalCount, evalErr, kindCount, kindErr, grantedKind, err)
+	kindBudget, releaseKind, err := reconciler.newResourceScheduler(baselineRun).reserveEvalSlots(ctx, buildEvalSetPlan(kindManifest), 1)
+	if evalErr != nil || evalCount != 4 || kindErr != nil || kindCount != 3 || err != nil || kindBudget.kindSlots != 1 {
+		t.Fatalf("dind reserve = (eval=%d/%v kind=%d/%v granted=%d/%v), want (4, 3, 1)", evalCount, evalErr, kindCount, kindErr, kindBudget.kindSlots, err)
 	}
 	releaseKind()
 	assertExists(false, parkedKindOld)
@@ -818,16 +822,16 @@ func TestParkedWarmSandboxPressureReclamation(t *testing.T) {
 	baselineRun.Status.Evals = []v1alpha1.EvalStatus{{ID: "p1", Phase: v1alpha1.EvalPhasePending}}
 	reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, plainManifest)
 	reconciler.Config.MaxParallelKindSandboxes, reconciler.Config.GlobalMaxParallelEvals = 0, 3
-	grantedSandbox, _, releaseSandbox, err := reconciler.newResourceScheduler(baselineRun).reserveEvalSlots(ctx, buildEvalSetPlan(plainManifest), 1)
-	if err != nil || grantedSandbox != 1 {
-		t.Fatalf("reserveEvalSlots(sandbox with parked + PR) = (%d, %v), want (1, nil)", grantedSandbox, err)
+	sandboxBudget, releaseSandbox, err := reconciler.newResourceScheduler(baselineRun).reserveEvalSlots(ctx, buildEvalSetPlan(plainManifest), 1)
+	if err != nil || sandboxBudget.totalSlots != 1 {
+		t.Fatalf("reserveEvalSlots(sandbox with parked + PR) = (%+v, %v), want totalSlots=1", sandboxBudget, err)
 	}
 	releaseSandbox()
 	assertExists(false, parkedPlain, parkedKindNew)
 	reconciler.Config.GlobalMaxParallelEvals = 2
-	grantedDeferred, _, releaseDeferred, err := reconciler.newResourceScheduler(baselineRun).reserveEvalSlots(ctx, buildEvalSetPlan(plainManifest), 1)
-	if err != nil || grantedDeferred != 0 {
-		t.Fatalf("reserveEvalSlots(no parked + PR) = (%d, %v), want (0, nil)", grantedDeferred, err)
+	deferredBudget, releaseDeferred, err := reconciler.newResourceScheduler(baselineRun).reserveEvalSlots(ctx, buildEvalSetPlan(plainManifest), 1)
+	if err != nil || deferredBudget.totalSlots != 0 {
+		t.Fatalf("reserveEvalSlots(no parked + PR) = (%+v, %v), want totalSlots=0", deferredBudget, err)
 	}
 	releaseDeferred()
 
@@ -878,4 +882,152 @@ func TestParkedWarmSandboxPressureReclamation(t *testing.T) {
 		t.Fatalf("reserveGlobalSlots(concurrent releases) = (granted=%d active=%d err=%v), want (0, 1, nil)", grantedStale, activeStale, err)
 	}
 	releaseStale()
+}
+
+func TestResourceScheduler_IsolatedPlainAndDinDPools(t *testing.T) {
+	ctx, scheme := t.Context(), setupScheme(t)
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	makeSandbox := func(name string, kindNode, parked bool) *sandboxv1beta1.Sandbox {
+		labels := map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelRunName: "other-run"}
+		var annotations map[string]string
+		if parked {
+			labels = map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelEvalSetParked: "true"}
+			annotations = map[string]string{discovery.AnnotationEvalSetName: "suite", discovery.AnnotationEvalSetSandboxID: name}
+		}
+		sandbox := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox", Labels: labels, Annotations: annotations}}
+		if kindNode {
+			sandbox.Spec.PodTemplate.Spec.NodeSelector = map[string]string{discovery.KindNodeSelectorLabel: "true"}
+		}
+		return sandbox
+	}
+	makeRun := func(name string, evalIDs ...string) *v1alpha1.Run {
+		evals := make([]v1alpha1.EvalStatus, len(evalIDs))
+		for i, id := range evalIDs {
+			evals[i] = v1alpha1.EvalStatus{ID: id, Phase: v1alpha1.EvalPhasePending}
+		}
+		return &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: evals}}
+	}
+
+	kindOnlyManifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{{Name: "kind-set", Image: "img:v1", Resources: kindResources}},
+		Evals:    []v1alpha1.ManifestEval{{ID: "k1", EvalSet: "kind-set", Image: "img:v1", Command: []string{"run"}, Resources: kindResources}, {ID: "k2", EvalSet: "kind-set", Image: "img:v1", Command: []string{"run"}, Resources: kindResources}},
+	}
+	plainOnlyManifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{{Name: "plain-set", Image: "img:v1", Resources: plainResources}},
+		Evals:    []v1alpha1.ManifestEval{{ID: "p1", EvalSet: "plain-set", Image: "img:v1", Command: []string{"run"}, Resources: plainResources}, {ID: "p2", EvalSet: "plain-set", Image: "img:v1", Command: []string{"run"}, Resources: plainResources}},
+	}
+	mixedManifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{
+			{Name: "plain-set", Image: "img:v1", Resources: plainResources},
+			{Name: "kind-set", Image: "img:v1", Resources: kindResources},
+		},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "p-set", EvalSet: "plain-set", Image: "img:v1", Command: []string{"run"}, Resources: plainResources},
+			{ID: "k-set", EvalSet: "kind-set", Image: "img:v1", Command: []string{"run"}, Resources: kindResources},
+			{ID: "p-alone", Image: "img:v1", Command: []string{"run"}, Resources: plainResources},
+			{ID: "k-alone", Image: "img:v1", Command: []string{"run"}, Resources: kindResources},
+		},
+	}
+
+	// 1. Saturated plain pool does not block DinD slots, adoption, or mixed DinD launches; maxParallelKindSandboxes==0 keeps shared pool.
+	plainFullClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		makeSandbox("plain-1", false, false), makeSandbox("plain-2", false, false), makeSandbox("plain-3", false, false), makeSandbox("parked-kind", true, true),
+	).Build()
+	reconciler := &RunReconciler{Client: plainFullClient, SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{MaxParallelEvals: 4, GlobalMaxParallelEvals: 2, MaxParallelKindSandboxes: 2}}
+	kindRun := makeRun("kind-run", "k1", "k2")
+	kindBudget, releaseKind, err := reconciler.newResourceScheduler(kindRun).reserveEvalSlots(ctx, buildEvalSetPlan(kindOnlyManifest), 4)
+	if err != nil || kindBudget != (evalSlotBudget{totalSlots: 2, plainSlots: 0, kindSlots: 2}) {
+		t.Fatalf("kind reserve with saturated plain = (%+v, %v), want total=2 plain=0 kind=2", kindBudget, err)
+	}
+	releaseKind()
+	// Reclaiming for DinD only reclaims parked-kind; plain saturation does not block adopting a parked kind sandbox.
+	if err := plainFullClient.Create(ctx, makeSandbox("parked-kind-2", true, true)); err != nil {
+		t.Fatal(err)
+	}
+	if canAdopt, adoptErr := reconciler.newResourceScheduler(kindRun).canAdoptParkedEvalSetSandbox(ctx, buildEvalSetPlan(kindOnlyManifest), "kind-set", &evalSetPool{taskSetName: "kind-set"}, nil, 0); adoptErr != nil || !canAdopt {
+		t.Fatalf("canAdoptParkedEvalSetSandbox(kind with saturated plain) = (%v, %v), want (true, nil)", canAdopt, adoptErr)
+	}
+	mixedRun := makeRun("mixed-run", "p-set", "k-set", "p-alone", "k-alone")
+	mixedPlan := buildEvalSetPlan(mixedManifest)
+	mixedBudget, releaseMixed, err := reconciler.newResourceScheduler(mixedRun).reserveEvalSlots(ctx, mixedPlan, 4)
+	if err != nil || mixedBudget != (evalSlotBudget{totalSlots: 2, plainSlots: 0, kindSlots: 2}) {
+		t.Fatalf("mixed reserve with saturated plain = (%+v, %v), want total=2 plain=0 kind=2", mixedBudget, err)
+	}
+	releaseMixed()
+	alloc := reconciler.planSlotAllocations(mixedRun, mixedPlan, mixedBudget, nil)
+	if !slices.Equal(alloc.taskSetBootOrder, []string{"kind-set"}) || alloc.standaloneSlots != 1 || alloc.standalonePlainSlots != 0 || alloc.standaloneKindSlots != 1 {
+		t.Fatalf("mixed planSlotAllocations(plain=0, kind=2) = %+v, want kind-set boot + 1 standalone kind", alloc)
+	}
+	if capped := capPendingStandaloneTasks(mixedRun.Status.Evals[2:], mixedPlan.manifestTasksByID, nil, nil, 0, 1); len(capped) != 1 || capped[0].ID != "k-alone" {
+		t.Fatalf("capPendingStandaloneTasks(plain=0, kind=1) = %+v, want [k-alone]", capped)
+	}
+	// When maxParallelKindSandboxes == 0, globalMaxParallelEvals continues to cap all eval sandboxes together.
+	reconciler.Config.MaxParallelKindSandboxes = 0
+	sharedBudget, releaseShared, err := reconciler.newResourceScheduler(kindRun).reserveEvalSlots(ctx, buildEvalSetPlan(kindOnlyManifest), 4)
+	if err != nil || sharedBudget != (evalSlotBudget{}) {
+		t.Fatalf("shared-pool reserve with maxKind=0 = (%+v, %v), want zero budget", sharedBudget, err)
+	}
+	releaseShared()
+
+	// 2. Saturated DinD pool does not block plain slots, adoption, or plain reclamation; per-Run availableSlots still caps total.
+	kindFullClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		makeSandbox("kind-1", true, false), makeSandbox("kind-2", true, false),
+		makeSandbox("plain-active", false, false), makeSandbox("parked-plain", false, true),
+	).Build()
+	reconciler.Client = kindFullClient
+	reconciler.Config.GlobalMaxParallelEvals, reconciler.Config.MaxParallelKindSandboxes = 2, 2
+	plainRun := makeRun("plain-run", "p1", "p2")
+	// Plain pool is at 2/2 (plain-active + parked-plain), DinD is at 2/2; plain reserve reclaims parked-plain and ignores kind sandboxes.
+	plainBudget, releasePlain, err := reconciler.newResourceScheduler(plainRun).reserveEvalSlots(ctx, buildEvalSetPlan(plainOnlyManifest), 4)
+	if err != nil || plainBudget != (evalSlotBudget{totalSlots: 1, plainSlots: 1, kindSlots: 0}) {
+		t.Fatalf("plain reserve with saturated DinD = (%+v, %v), want total=1 plain=1 kind=0", plainBudget, err)
+	}
+	releasePlain()
+	if err := kindFullClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: "parked-plain"}, &sandboxv1beta1.Sandbox{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected parked-plain reclaimed, err=%v", err)
+	}
+	if err := kindFullClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: "kind-1"}, &sandboxv1beta1.Sandbox{}); err != nil {
+		t.Fatalf("expected kind-1 untouched, err=%v", err)
+	}
+	if err := kindFullClient.Create(ctx, makeSandbox("parked-plain-2", false, true)); err != nil {
+		t.Fatal(err)
+	}
+	if canAdopt, adoptErr := reconciler.newResourceScheduler(plainRun).canAdoptParkedEvalSetSandbox(ctx, buildEvalSetPlan(plainOnlyManifest), "plain-set", &evalSetPool{taskSetName: "plain-set"}, nil, 0); adoptErr != nil || !canAdopt {
+		t.Fatalf("canAdoptParkedEvalSetSandbox(plain with saturated DinD) = (%v, %v), want (true, nil)", canAdopt, adoptErr)
+	}
+	// Per-Run availableSlots still caps total slots when both separated pools have free capacity.
+	reconciler.Client = fake.NewClientBuilder().WithScheme(scheme).Build()
+	reconciler.Config.GlobalMaxParallelEvals, reconciler.Config.MaxParallelKindSandboxes = 4, 4
+	cappedBudget, releaseCapped, err := reconciler.newResourceScheduler(mixedRun).reserveEvalSlots(ctx, mixedPlan, 3)
+	if err != nil || cappedBudget != (evalSlotBudget{totalSlots: 3, plainSlots: 2, kindSlots: 2}) {
+		t.Fatalf("mixed reserve capped by availableSlots=3 = (%+v, %v), want total=3 plain=2 kind=2", cappedBudget, err)
+	}
+	releaseCapped()
+
+	// 3. Saturated plain pool yields only plain warm sandboxes and leaves DinD warm sandboxes intact.
+	warmKind := makeSandbox("warm-kind", true, false)
+	warmPlain := makeSandbox("warm-plain", false, false)
+	warmKind.Labels[discovery.LabelRunName], warmPlain.Labels[discovery.LabelRunName] = mixedRun.Name, mixedRun.Name
+	prPlain := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-plain", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "55"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "p1", Phase: v1alpha1.EvalPhasePending}}}}
+	reconciler.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(mixedRun, prPlain, warmKind, warmPlain).Build()
+	reconciler.SetCachedManifest(prPlain.Namespace, prPlain.Name, plainOnlyManifest)
+	reconciler.Config.GlobalMaxParallelEvals, reconciler.Config.MaxParallelKindSandboxes = 1, 1
+	kindPool := &evalSetPool{taskSetName: "kind-set", sandboxes: map[string]*warmSandbox{"wk": {sandboxID: "wk", sandboxName: warmKind.Name, state: v1alpha1.EvalSetSandboxStateIdle}}}
+	plainPool := &evalSetPool{taskSetName: "plain-set", sandboxes: map[string]*warmSandbox{"wp": {sandboxID: "wp", sandboxName: warmPlain.Name, state: v1alpha1.EvalSetSandboxStateIdle}}}
+	dispatches := []pendingLeaseDispatch{
+		{taskSetName: "kind-set", pool: kindPool, warm: kindPool.sandboxes["wk"], kubernetesSandbox: warmKind, selectedTask: v1alpha1.EvalStatus{ID: "k-set", SamplesDone: 4}, manifestTask: mixedManifest.Evals[1]},
+		{taskSetName: "plain-set", pool: plainPool, warm: plainPool.sandboxes["wp"], kubernetesSandbox: warmPlain, selectedTask: v1alpha1.EvalStatus{ID: "p-set", SamplesDone: 4}, manifestTask: mixedManifest.Evals[0]},
+	}
+	var yieldResult evalSetReconcileResult
+	kept, yieldErr := reconciler.newResourceScheduler(mixedRun).yieldIdleWarmSandboxes(ctx, mixedPlan, dispatches, &yieldResult)
+	if yieldErr != nil || len(kept) != 1 || kept[0].selectedTask.ID != "k-set" || !yieldResult.stateChanged {
+		t.Fatalf("yieldIdleWarmSandboxes(saturated plain) = (kept=%d, changed=%v, err=%v), want kept=[k-set]", len(kept), yieldResult.stateChanged, yieldErr)
+	}
+	if err := reconciler.Client.Get(ctx, client.ObjectKeyFromObject(warmPlain), &sandboxv1beta1.Sandbox{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected warm-plain yielded, err=%v", err)
+	}
+	if err := reconciler.Client.Get(ctx, client.ObjectKeyFromObject(warmKind), &sandboxv1beta1.Sandbox{}); err != nil {
+		t.Fatalf("expected warm-kind preserved, err=%v", err)
+	}
 }
