@@ -387,6 +387,9 @@ const repoOverviewTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ if .Repo.Name }}{{ .Repo.Name }} · {{ end }}Overview · eval-runner</title>
+  {{- if .MarkdownLink }}
+  <link rel="alternate" type="text/markdown" href="{{ .MarkdownLink }}">
+  {{- end }}
   {{- if .JSONLink }}
   <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
   {{- end }}

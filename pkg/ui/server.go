@@ -742,11 +742,15 @@ func collectSeries(runs []v1alpha1.Run, ref RepoRef, branch, cohort string) []se
 	return matched
 }
 
-func (s *Server) parseRepoOverviewRoute(r *http.Request) (RepoRef, bool, bool) {
+func (s *Server) parseRepoOverviewRoute(r *http.Request) (RepoRef, string, bool) {
 	rawName := strings.TrimSpace(r.PathValue("repo"))
-	name, wantJSON := rawName, false
+	name, suffix := rawName, ""
 	if !strings.HasSuffix(r.URL.Path, "/") {
-		name, wantJSON = strings.CutSuffix(rawName, ".json")
+		if trimmed, ok := strings.CutSuffix(rawName, ".json"); ok {
+			name, suffix = trimmed, ".json"
+		} else if trimmed, ok := strings.CutSuffix(rawName, ".md"); ok {
+			name, suffix = trimmed, ".md"
+		}
 	}
 	ref := RepoRef{
 		Host:  strings.ToLower(strings.TrimSpace(r.PathValue("host"))),
@@ -754,13 +758,13 @@ func (s *Server) parseRepoOverviewRoute(r *http.Request) (RepoRef, bool, bool) {
 		Name:  name,
 	}
 	if !ref.IsValid() {
-		return RepoRef{}, false, false
+		return RepoRef{}, "", false
 	}
-	return ref, wantJSON, true
+	return ref, suffix, true
 }
 
 func (s *Server) handleRepoOverview(w http.ResponseWriter, r *http.Request) {
-	ref, wantJSON, ok := s.parseRepoOverviewRoute(r)
+	ref, suffix, ok := s.parseRepoOverviewRoute(r)
 	if !ok {
 		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
 		return
@@ -770,10 +774,10 @@ func (s *Server) handleRepoOverview(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "invalid namespace", "invalid namespace query param", err)
 		return
 	}
-	s.renderRepoOverview(w, r, ns, ref, wantJSON)
+	s.renderRepoOverview(w, r, ns, ref, suffix)
 }
 
-func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, wantJSON bool) {
+func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, suffix string) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
 	query := r.URL.Query()
@@ -817,8 +821,18 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 		view = buildRepoOverviewView(obs, ns, params)
 	}
 
-	if wantJSON {
+	switch suffix {
+	case ".json":
 		writeDetailJSON(w, view)
+		return
+	case ".md":
+		markdown := RenderRepoOverviewMarkdown(view, params.url(ref.Path()))
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		if _, err := io.WriteString(w, markdown); err != nil {
+			log.Printf("failed to write repo overview markdown for %s/%s: %v", ns, ref.String(), err)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

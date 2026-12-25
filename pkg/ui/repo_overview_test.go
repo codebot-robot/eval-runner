@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
@@ -2814,8 +2815,9 @@ func TestRepoOverviewJSONEndpoint(t *testing.T) {
 	// HTML advertises alternate .json link preserving query parameters.
 	htmlResp := get("/github.com/gke-labs/kube-agents?model=gemini-2.5-pro")
 	wantTag := `<link rel="alternate" type="application/json" href="/github.com/gke-labs/kube-agents.json?model=gemini-2.5-pro">`
-	if htmlResp.Code != http.StatusOK || !strings.Contains(htmlResp.Body.String(), wantTag) {
-		t.Fatalf("GET HTML status=%d missing %s", htmlResp.Code, wantTag)
+	wantMarkdownTag := `<link rel="alternate" type="text/markdown" href="/github.com/gke-labs/kube-agents.md?model=gemini-2.5-pro">`
+	if htmlResp.Code != http.StatusOK || !strings.Contains(htmlResp.Body.String(), wantTag) || !strings.Contains(htmlResp.Body.String(), wantMarkdownTag) {
+		t.Fatalf("GET HTML status=%d missing alternate links", htmlResp.Code)
 	}
 
 	// Single-model .json returns clean RepoOverviewView JSON without HTML/SVG fields.
@@ -2827,7 +2829,7 @@ func TestRepoOverviewJSONEndpoint(t *testing.T) {
 		json.Unmarshal(jsonResp.Body.Bytes(), &view) != nil {
 		t.Fatalf("overview JSON failed: status=%d ct=%q body=%s", jsonResp.Code, jsonResp.Header().Get("Content-Type"), rawJSON)
 	}
-	for _, forbidden := range []string{`"ActiveTab"`, `"OverallSparkline"`, `"Sparkline"`, `"ScoreClass"`, `"StatusPills"`, `"JSONLink"`, `"FailingBarPercent"`} {
+	for _, forbidden := range []string{`"ActiveTab"`, `"OverallSparkline"`, `"Sparkline"`, `"ScoreClass"`, `"StatusPills"`, `"JSONLink"`, `"MarkdownLink"`, `"FailingBarPercent"`} {
 		if strings.Contains(rawJSON, forbidden) {
 			t.Errorf("HTML-only field %s leaked into JSON: %s", forbidden, rawJSON)
 		}
@@ -2883,9 +2885,91 @@ func TestRepoOverviewJSONEndpoint(t *testing.T) {
 		{"/github.com/gke-labs/.json", http.StatusNotFound},
 		{"/github.com/gke-labs/..json", http.StatusNotFound},
 		{"/github.com/gke-labs/kube-agents.json?namespace=BAD_NS", http.StatusBadRequest},
+		{"/github.com/gke-labs/.md", http.StatusNotFound},
+		{"/github.com/gke-labs/..md", http.StatusNotFound},
+		{"/github.com/gke-labs/kube-agents.md?namespace=BAD_NS", http.StatusBadRequest},
 	} {
 		if got := get(check.path); got.Code != check.want {
 			t.Errorf("GET %s = %d, want %d", check.path, got.Code, check.want)
 		}
+	}
+
+	// Markdown endpoint (.md): single-model, filters, comparison mode, dotted repo, and empty repo.
+	checkMarkdown := func(path string, wants ...string) string {
+		t.Helper()
+		resp := get(path)
+		if resp.Code != http.StatusOK || resp.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || resp.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("GET %s failed: status=%d contentType=%q", path, resp.Code, resp.Header().Get("Content-Type"))
+		}
+		body := resp.Body.String()
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET %s missing %q", path, want)
+			}
+		}
+		return body
+	}
+	markdownBody := checkMarkdown("/github.com/gke-labs/kube-agents.md?model=gemini-2.5-pro",
+		"# github.com/gke-labs/kube-agents", "- **Branch:** main (`aaaa111` · 2026-12-20T12:00:00Z)", "- **Model:** gemini-2.5-pro",
+		"- **Status breakdown:** 1 passing · 1 partial · 1 failing · 1 errored", "- **In-progress runs:** [1 active run](/github.com/gke-labs/kube-agents/runs",
+		"[HTML](/github.com/gke-labs/kube-agents?model=gemini-2.5-pro) · [JSON](/github.com/gke-labs/kube-agents.json?model=gemini-2.5-pro)",
+		"## Failing & Errored Evals", "sandbox OOM", "## Remaining Evals", "**Partial (1):** [docs/partial]", "**Passing (1):** [docs/passing]")
+	if strings.Index(markdownBody, "## Failing & Errored Evals") >= strings.Index(markdownBody, "## Remaining Evals") {
+		t.Errorf("expected failing/errored evals before remaining evals")
+	}
+	if filteredBody := checkMarkdown("/github.com/gke-labs/kube-agents.md"+filterQuery,
+		"- **Branch:** release", "- **Namespace:** team-a", "evalSet=core · suite=docs · status=failing · q=broken · sort=name", "docs/broken-link", "(showing 1 of 2)"); strings.Contains(filteredBody, "docs/ok") {
+		t.Errorf("filtered markdown should exclude docs/ok")
+	}
+	if compareBody := checkMarkdown("/github.com/gke-labs/kube-agents.md", "## Models", "## Failing & Errored Evals", "| — |"); strings.Contains(compareBody, "[](") {
+		t.Errorf("compare markdown emitted empty-label link:\n%s", compareBody)
+	}
+	if !strings.Contains(dottedHTML.Body.String(), `href="/github.com/gke-labs/k8s.io.md"`) {
+		t.Errorf("dotted repo HTML missing .md alternate link")
+	}
+	checkMarkdown("/github.com/gke-labs/k8s.io.md", "# github.com/gke-labs/k8s.io", "core/check")
+	checkMarkdown("/github.com/gke-labs/empty-repo.md", "No baseline eval runs found.")
+}
+
+func TestRenderRepoOverviewMarkdown(t *testing.T) {
+	single := RenderRepoOverviewMarkdown(RepoOverviewView{
+		Repo: RepoRef{Host: "github.com", Owner: "gke-labs", Name: "kube-agents"}, Branch: "main",
+		OverallCommitSHA: "abcdef1234567890", SearchQuery: "readme_comprehension", ActiveSort: EvalSortScoreDesc,
+		TrackedEvalsCount: 3, ShowingCount: 3, FailingCount: 2, ErroredCount: 1,
+		Evals: []RepoOverviewEvalRow{
+			{ID: "ops/zeta-high", StatusBucket: EvalStatusBucketFailing, HasScore: true, Point: 0.4, ScorePercent: "40.0%", Samples: 10, HasDelta: true},
+			{ID: "ops/alpha-low", StatusBucket: EvalStatusBucketFailing, HasScore: true, Point: 0.1, ScorePercent: "10.0%", Samples: 10},
+			{ID: "ops/mid-errored", StatusBucket: EvalStatusBucketErrored, IsErrored: true, ErrorMessage: "sandbox <OOM|kill>"},
+		},
+	}, "/github.com/gke-labs/kube-agents")
+	if !strings.Contains(single, "(`abcdef1`)") || !strings.Contains(single, `q=readme\_comprehension · sort=score\_desc`) || !strings.Contains(single, `sandbox &lt;OOM\|kill&gt;`) ||
+		strings.Contains(single, `readme\\_comprehension`) || strings.Contains(single, "Δ ") ||
+		!(strings.Index(single, "ops/zeta-high") < strings.Index(single, "ops/alpha-low") && strings.Index(single, "ops/alpha-low") < strings.Index(single, "ops/mid-errored")) {
+		t.Errorf("unexpected escaping, delta, or sort order:\n%s", single)
+	}
+
+	evalRows := make([]RepoOverviewEvalRow, 75)
+	for index := range evalRows {
+		if index < 35 {
+			evalRows[index] = RepoOverviewEvalRow{ID: fmt.Sprintf("ops/fail-%02d", index), StatusBucket: EvalStatusBucketFailing, HasScore: true, Point: 0.2, ScorePercent: "20.0%", Samples: 5}
+		} else {
+			evalRows[index] = RepoOverviewEvalRow{ID: fmt.Sprintf("core/pass-%02d", index-35), StatusBucket: EvalStatusBucketPassing, HasScore: true, Point: 1.0, ScorePercent: "100.0%", Samples: 5}
+		}
+	}
+	bounded := RenderRepoOverviewMarkdown(RepoOverviewView{Repo: RepoRef{Host: "github.com", Owner: "gke-labs", Name: "large"}, Branch: "main", TrackedEvalsCount: 75, ShowingCount: 75, FailingCount: 35, PassingCount: 40, Evals: evalRows}, "/github.com/gke-labs/large")
+	if !utf8.ValidString(bounded) || len(bounded) > maxSummaryMarkdownBytes || !strings.Contains(bounded, "... and 5 more evals (see HTML view)") || !strings.Contains(bounded, "and 25 more") {
+		t.Fatalf("unexpected bounded evals markdown (len=%d)", len(bounded))
+	}
+
+	models := make([]RepoOverviewModelSummary, 32)
+	for index := range models {
+		models[index] = RepoOverviewModelSummary{Model: fmt.Sprintf("model-%02d", index), HasScore: true, ScorePercent: "90.0%", Samples: 5, TrackedEvalsCount: 1}
+	}
+	compare := RenderRepoOverviewMarkdown(RepoOverviewView{
+		Repo: RepoRef{Host: "github.com", Owner: "gke-labs", Name: "many-models"}, IsModelComparison: true, ModelSummaries: models, HasModelPairDelta: true, PairDeltaLabel: "a - b",
+		Evals: []RepoOverviewEvalRow{{ID: "ops/err", ModelCells: []RepoOverviewModelCell{{Model: "model-00", IsErrored: true, ErrorMessage: "boom"}, {Model: "model-01", EvalLink: "/missing"}}, DeltaStr: "-10.0%"}},
+	}, "/github.com/gke-labs/many-models")
+	if !strings.Contains(compare, "... and 2 more models (see HTML view)") || !strings.Contains(compare, "errored: boom") || !strings.Contains(compare, "| — |") || strings.Contains(compare, "[](") {
+		t.Errorf("unexpected bounded models markdown:\n%s", compare)
 	}
 }

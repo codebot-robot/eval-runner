@@ -114,6 +114,6 @@ func buildEmptyRepoOverviewView(ref RepoRef, namespace, linkNamespace string, pa
 		Branch: branch, ExplicitBranch: params.ExplicitBranch, Model: selectedModel, ExplicitModel: selectedModel,
 		Cohort: params.Cohort, IsEmpty: true,
 	}
-	setRepoOverviewJSONLink(&view, params)
+	setRepoOverviewAlternateLinks(&view, params)
 	return view
 }
