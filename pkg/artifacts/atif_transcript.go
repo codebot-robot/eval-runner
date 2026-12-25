@@ -136,7 +136,7 @@ func formatATIFContentPart(part *atifv2.ContentPart, defaultKind string) (string
 }
 
 func convertATIFActionToTranscriptRows(action *atifv2.Action) []SampleTranscriptRow {
-	call, exitCode := formatATIFCanonicalAction(action.GetCanonical())
+	call, exitCode := formatATIFCanonicalAction(action.GetName(), action.GetCanonical())
 	if call == "" {
 		name := firstNonEmptyString(action.GetName(), action.GetCanonical().GetType(), action.GetCanonical().GetMcp().GetToolName(), action.GetType())
 		var arguments any
@@ -172,7 +172,7 @@ func convertATIFActionToTranscriptRows(action *atifv2.Action) []SampleTranscript
 	return rows
 }
 
-func formatATIFCanonicalAction(canonical *atifv2.CanonicalAction) (string, *int32) {
+func formatATIFCanonicalAction(actionName string, canonical *atifv2.CanonicalAction) (string, *int32) {
 	arguments := map[string]any{}
 	var name, suffix string
 	var exitCode *int32
@@ -223,7 +223,7 @@ func formatATIFCanonicalAction(canonical *atifv2.CanonicalAction) (string, *int3
 	if name == "" || (len(arguments) == 0 && suffix == "") {
 		return "", exitCode
 	}
-	return formatToolCall(name, arguments) + suffix, exitCode
+	return formatToolCall(firstNonEmptyString(actionName, name), arguments) + suffix, exitCode
 }
 
 func formatATIFError(errorInfo *atifv2.ErrorInfo) string {

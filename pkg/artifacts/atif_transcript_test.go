@@ -28,7 +28,7 @@ func TestATIFDocumentToTranscript_StepsAndActions(t *testing.T) {
 {"type":"trajectory","trajectory_id":"traj-1","trajectory":{"agent":{"name":"claude-code"}}}
 {"type":"step","trajectory_id":"traj-1","step":{"step_id":1,"source":"system","content":[{"type":"text","text":"Follow repo conventions."}]}}
 {"type":"step","trajectory_id":"traj-1","step":{"step_id":2,"source":"user","content":[{"type":"text","text":"Fix the failing test."}]}}
-{"type":"step","trajectory_id":"traj-1","step":{"step_id":3,"source":"agent","content":[{"type":"reasoning","reasoning":{"text":"Inspecting test output first."}},{"type":"action","action_id":"a1"},{"type":"text","text":"Applying the fix."}],"actions":[{"action_id":"a1","type":"tool","name":"bash","canonical":{"type":"shell_command","shell_command":{"command":"go test ./...","cwd":"/app","exit_code":1}},"output":[{"type":"text","text":"FAIL: TestAuth"}],"errored":true},{"action_id":"a2","type":"tool","canonical":{"type":"file_read","file_read":{"path":"auth.go","line_start":1,"line_end":20}},"output":[{"type":"text","text":"package auth"}]},{"action_id":"a3","type":"tool","canonical":{"type":"file_write","file_write":{"path":"auth.go","operation":"edit","diff":" func ok() bool {\n-return false\n+return true"}}},{"action_id":"a4","type":"tool","canonical":{"type":"script_exec","script_exec":{"language":"python","path":"verify.py","arguments":["--strict"],"exit_code":0}}},{"action_id":"a5","type":"tool","canonical":{"type":"skill_activate","skill_activate":{"skill_name":"k8s-debug","prompt":"Check pods"}}},{"action_id":"a6","type":"tool","name":"lookup_ticket","arguments":{"id":"INC-42"},"output":[{"type":"data","data":{"status":"missing"}}],"error":{"code":"NOT_FOUND","message":"ticket missing"}}]}}
+{"type":"step","trajectory_id":"traj-1","step":{"step_id":3,"source":"agent","content":[{"type":"reasoning","reasoning":{"text":"Inspecting test output first."}},{"type":"action","action_id":"a1"},{"type":"text","text":"Applying the fix."}],"actions":[{"action_id":"a1","type":"tool","name":"bash","canonical":{"type":"shell_command","shell_command":{"command":"go test ./...","cwd":"/app","exit_code":1}},"output":[{"type":"text","text":"FAIL: TestAuth"}],"errored":true},{"action_id":"a1b","type":"tool","canonical":{"type":"shell_command","shell_command":{"command":"pwd"}}},{"action_id":"a2","type":"tool","canonical":{"type":"file_read","file_read":{"path":"auth.go","line_start":1,"line_end":20}},"output":[{"type":"text","text":"package auth"}]},{"action_id":"a3","type":"tool","canonical":{"type":"file_write","file_write":{"path":"auth.go","operation":"edit","diff":" func ok() bool {\n-return false\n+return true"}}},{"action_id":"a4","type":"tool","canonical":{"type":"script_exec","script_exec":{"language":"python","path":"verify.py","arguments":["--strict"],"exit_code":0}}},{"action_id":"a5","type":"tool","canonical":{"type":"skill_activate","skill_activate":{"skill_name":"k8s-debug","prompt":"Check pods"}}},{"action_id":"a6","type":"tool","name":"lookup_ticket","arguments":{"id":"INC-42"},"output":[{"type":"data","data":{"status":"missing"}}],"error":{"code":"NOT_FOUND","message":"ticket missing"}}]}}
 `
 	document, err := ParseATIFTrajectories(strings.NewReader(input))
 	if err != nil {
@@ -38,9 +38,10 @@ func TestATIFDocumentToTranscript_StepsAndActions(t *testing.T) {
 		{Kind: "system", Content: "Follow repo conventions."},
 		{Kind: "user", Content: "Fix the failing test."},
 		{Kind: "reasoning", Content: "Inspecting test output first."},
-		{Kind: "tool_call", Content: `shell_command(command="go test ./...", cwd="/app")`},
+		{Kind: "tool_call", Content: `bash(command="go test ./...", cwd="/app")`},
 		{Kind: "tool", Content: "FAIL: TestAuth\nexit_code=1"},
 		{Kind: "assistant", Content: "Applying the fix."},
+		{Kind: "tool_call", Content: `shell_command(command="pwd")`},
 		{Kind: "tool_call", Content: `file_read(line_end=20, line_start=1, path="auth.go")`},
 		{Kind: "tool", Content: "package auth"},
 		{Kind: "tool_call", Content: `file_write(operation="edit", path="auth.go")` + "\n func ok() bool {\n-return false\n+return true"},
