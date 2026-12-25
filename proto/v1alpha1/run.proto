@@ -410,6 +410,10 @@ message EvalStatus {
   // assigned to this eval while running.
   // +optional
   string gcp_project_number = 40;
+
+  // ExpectedFail records whether this eval was declared with expectedFail: true in the manifest.
+  // +optional
+  bool expected_fail = 41;
 }
 
 // PrebuildStatus records the execution status of a named manifest prebuild for a Run.
