@@ -441,14 +441,24 @@ func TestEnrichSandboxResultsAsInspectLog(t *testing.T) {
 		expectedLatency := 12.5
 		expected := []artifacts.ParsedInspectSample{
 			{
-				ID:           "fix-bug",
-				Epoch:        1,
-				Status:       "pass",
-				Score:        &expectedScore,
-				HasScore:     true,
-				ScoreStr:     "1.00",
-				Input:        instruction,
-				Explanation:  "all tests passed",
+				ID:          "fix-bug",
+				Epoch:       1,
+				Status:      "pass",
+				Score:       &expectedScore,
+				HasScore:    true,
+				ScoreStr:    "1.00",
+				Input:       instruction,
+				Explanation: "all tests passed",
+				Scores: []artifacts.ParsedInspectScore{
+					{
+						Name:        defaultSandboxScorer,
+						Score:       &expectedScore,
+						HasScore:    true,
+						ScoreStr:    "1.00",
+						Explanation: "all tests passed",
+						Primary:     true,
+					},
+				},
 				Output:       "Fixed the bug and verified all tests pass.",
 				Latency:      &expectedLatency,
 				TotalTokens:  1550,
