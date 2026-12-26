@@ -42,6 +42,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
 
 var scheme = runtime.NewScheme()
@@ -241,12 +243,18 @@ func main() {
 		log.Fatalf("unable to bind UI flags: %v", err)
 	}
 	flag.BoolVar(&showVersion, "version", false, "Print version information and exit")
+	zapOptions := zap.Options{
+		Development: true,
+	}
+	zapOptions.BindFlags(flag.CommandLine)
 	flag.Parse()
 
 	if showVersion {
 		fmt.Println(version.String())
 		os.Exit(0)
 	}
+
+	ctrllog.SetLogger(zap.New(zap.UseFlagOptions(&zapOptions)))
 
 	log.Printf("starting eval-runner-ui %s on %s (namespace %s)", version.String(), listenAddr, namespace)
 
