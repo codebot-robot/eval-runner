@@ -225,6 +225,9 @@ type RunReconciler struct {
 	RunEvents *RequestSource
 	// SessionEvents wakes SessionReconciler when a Run creates or observes a non-terminal Session.
 	SessionEvents *RequestSource
+	// OnBaselineRunTerminal is invoked without blocking when a tracked-branch baseline Run
+	// transitions to a terminal phase (Completed or Failed).
+	OnBaselineRunTerminal func()
 
 	// SandboxClient can be set directly to override ClientFactory (e.g. for unit testing).
 	SandboxClient    sandboxclient.Client
@@ -8230,6 +8233,9 @@ func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.Namespace
 	}
 	if !wasTerminal && isTerminalRunPhase(updated.Status.Phase) {
 		r.archiveTerminalRun(ctx, &updated)
+		if r.OnBaselineRunTerminal != nil && isTrackedBranchBaselineRun(&updated) {
+			r.OnBaselineRunTerminal()
+		}
 	}
 	return nil
 }

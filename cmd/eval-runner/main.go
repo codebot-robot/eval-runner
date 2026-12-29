@@ -743,6 +743,7 @@ func main() {
 		Config:       clusterConfig,
 		ArtifactSink: sink,
 	})
+	reconciler.OnBaselineRunTerminal = topUpRunner.Trigger
 
 	if err := mgr.Add(topUpRunner); err != nil {
 		setupLog.Error(err, "unable to add head top-up runner")

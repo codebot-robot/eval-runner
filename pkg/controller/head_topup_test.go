@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/ui"
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -161,40 +163,84 @@ func TestHeadTopUp_StopCondition_TargetCIHalfWidth(t *testing.T) {
 	}
 }
 
-// TestHeadTopUp_StopCondition_MaxSamplesPerTask verifies that top-up stops when any task reaches headMaxSamplesPerEval.
+// TestHeadTopUp_StopCondition_MaxSamplesPerTask verifies per-eval sample cap exclusion:
+// capped evals are excluded from future top-ups while uncapped evals continue, and top-up
+// stops once all eligible evals reach headMaxSamplesPerEval.
 func TestHeadTopUp_StopCondition_MaxSamplesPerTask(t *testing.T) {
-	s := setupScheme(t)
 	now := time.Now()
+	runPass := func(t *testing.T, run *v1alpha1.Run, sink artifacts.Store) []*v1alpha1.Run {
+		t.Helper()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.HeadTargetCIHalfWidth = 0.01
+		cfg.HeadMaxSamplesPerEval = 64
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:       fake.NewClientBuilder().WithScheme(setupScheme(t)).WithObjects(run).Build(),
+			Namespace:    "eval-runner",
+			Logger:       logr.Discard(),
+			Config:       cfg,
+			ArtifactSink: sink,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("RunTopUpPass: %v", err)
+		}
+		return created
+	}
 
-	// Task reached 64 samples
-	runCapped := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
-		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.EvalStatus{
-			{ID: "taskA", Phase: v1alpha1.EvalPhaseCompleted, Samples: 64, Successes: 32},
-			{ID: "taskB", Phase: v1alpha1.EvalPhaseCompleted, Samples: 32, Successes: 16},
-		},
-		&v1alpha1.SampleRange{Start: 1, End: 64})
-
-	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(runCapped).Build()
-	cfg := DefaultClusterConfig()
-	cfg.HeadTopUpInterval = 6 * time.Hour
-	cfg.HeadTargetCIHalfWidth = 0.01 // very small target so CI check doesn't trigger
-	cfg.HeadMaxSamplesPerEval = 64
-
-	runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
-		Client:    fakeClient,
-		Namespace: "eval-runner",
-		Logger:    logr.Discard(),
-		Config:    cfg,
+	t.Run("excludes capped eval and continues for uncapped evals", func(t *testing.T) {
+		run := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "", v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.EvalStatus{
+				{ID: "taskA", Phase: v1alpha1.EvalPhaseCompleted, Samples: 64, Successes: 32},
+				{ID: "taskB", Phase: v1alpha1.EvalPhaseCompleted, Samples: 32, Successes: 16},
+			},
+			&v1alpha1.SampleRange{Start: 1, End: 64})
+		created := runPass(t, run, nil)
+		if len(created) != 1 || !slices.Equal(created[0].Spec.Evals, []string{"taskB"}) {
+			t.Fatalf("expected 1 top-up run selecting [taskB], got %+v", created)
+		}
 	})
 
-	created, err := runner.RunTopUpPass(t.Context())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(created) != 0 {
-		t.Fatalf("expected 0 runs created because taskA reached 64 samples, got %d", len(created))
-	}
+	t.Run("stops when all eligible evals reach cap", func(t *testing.T) {
+		run := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "", v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.EvalStatus{
+				{ID: "taskA", Phase: v1alpha1.EvalPhaseCompleted, Samples: 64, Successes: 32},
+				{ID: "taskB", Phase: v1alpha1.EvalPhaseCompleted, Samples: 64, Successes: 32},
+			},
+			&v1alpha1.SampleRange{Start: 1, End: 64})
+		if created := runPass(t, run, nil); len(created) != 0 {
+			t.Fatalf("expected 0 runs when all evals reached cap, got %d", len(created))
+		}
+	})
+
+	t.Run("excludes capped manifest eval and keeps unseen uncapped eval", func(t *testing.T) {
+		manifestData, err := json.Marshal(v1alpha1.Manifest{
+			EvalSets: []v1alpha1.ManifestEvalSet{{
+				Name: "set-a",
+				Evals: []v1alpha1.ManifestEval{
+					{ID: "taskA", Spec: "a.py@taskA"},
+					{ID: "taskB", Spec: "a.py@taskB"},
+				},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("marshal manifest: %v", err)
+		}
+		store := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
+		manifestPath, err := artifacts.StoreManifest(t.Context(), store, artifacts.RunMetadata{Commit: "1111111"}, manifestData)
+		if err != nil {
+			t.Fatalf("store manifest: %v", err)
+		}
+		run := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "", v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.EvalStatus{{ID: "taskA", Phase: v1alpha1.EvalPhaseCompleted, Samples: 64, Successes: 32}},
+			&v1alpha1.SampleRange{Start: 1, End: 64})
+		run.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: manifestPath, EvalCount: 2}
+
+		created := runPass(t, run, store)
+		if len(created) != 1 || !slices.Equal(created[0].Spec.Evals, []string{"taskB"}) {
+			t.Fatalf("expected 1 run selecting unseen uncapped [taskB], got %+v", created)
+		}
+	})
 }
 
 // TestHeadTopUp_StopCondition_USDBudget verifies that top-up stops when USD budget would be exceeded.
@@ -1275,6 +1321,126 @@ func TestHeadTopUp_EvalSubsetSelection(t *testing.T) {
 		}
 		if estimate.Score < wantScore-1e-6 || estimate.Score > wantScore+1e-6 {
 			t.Errorf("SuiteEstimate.Score = %.5f, want %.5f", estimate.Score, wantScore)
+		}
+	})
+}
+
+func TestHeadTopUp_ReactiveTrigger(t *testing.T) {
+	now := time.Now()
+
+	t.Run("debounces burst and creates top-up promptly without waiting for hourly ticker", func(t *testing.T) {
+		runSeed := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
+			v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 2}},
+			&v1alpha1.SampleRange{Start: 1, End: 4})
+		fakeClient := fake.NewClientBuilder().WithScheme(setupScheme(t)).WithStatusSubresource(&v1alpha1.Run{}).WithObjects(runSeed).Build()
+
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = time.Hour
+		cfg.HeadMaxSamplesPerEval = 8
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:          fakeClient,
+			Namespace:       "eval-runner",
+			Logger:          logr.Discard(),
+			Config:          cfg,
+			InitialDelay:    time.Hour,
+			TriggerDebounce: 25 * time.Millisecond,
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		errCh := make(chan error, 1)
+		go func() { errCh <- runner.Start(ctx) }()
+
+		// Burst of triggers must be non-blocking and coalesce into a single top-up Run.
+		for range 5 {
+			runner.Trigger()
+		}
+
+		pollCtx, pollCancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer pollCancel()
+		var runList v1alpha1.RunList
+		for len(runList.Items) < 2 {
+			select {
+			case <-pollCtx.Done():
+				t.Fatalf("timed out waiting for reactive top-up run; got %d runs", len(runList.Items))
+			case <-time.After(10 * time.Millisecond):
+				if err := fakeClient.List(t.Context(), &runList); err != nil {
+					t.Fatalf("list runs: %v", err)
+				}
+			}
+		}
+		if len(runList.Items) != 2 {
+			t.Fatalf("expected exactly 2 runs after coalesced trigger burst, got %d", len(runList.Items))
+		}
+
+		// Mark the top-up run Completed at cap; another trigger must remain idle with zero new Runs.
+		for i := range runList.Items {
+			if runList.Items[i].Name == "base-1111111-2" {
+				runList.Items[i].Status.Phase = v1alpha1.RunPhaseCompleted
+				runList.Items[i].Status.Evals = []v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 2}}
+				if err := fakeClient.Status().Update(t.Context(), &runList.Items[i]); err != nil {
+					t.Fatalf("update top-up run status: %v", err)
+				}
+			}
+		}
+		runner.Trigger()
+		time.Sleep(80 * time.Millisecond)
+		if err := fakeClient.List(t.Context(), &runList); err != nil {
+			t.Fatalf("list runs after cap: %v", err)
+		}
+		if len(runList.Items) != 2 {
+			t.Fatalf("expected runner to stay idle once cap met, got %d runs", len(runList.Items))
+		}
+
+		cancel()
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Errorf("Start returned error: %v", err)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Errorf("Start did not exit after cancel")
+		}
+	})
+
+	t.Run("RunReconciler invokes OnBaselineRunTerminal only on tracked-branch baseline terminal transitions", func(t *testing.T) {
+		baseCompleted := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "", v1alpha1.RunPhaseRunning, nil, nil)
+		baseFailed := makeBaseRun("base-2222222", "gke-labs/eval-runner", "main", "2222222", now, "", v1alpha1.RunPhaseRunning, nil, nil)
+		prRun := makeBaseRun("pr-10-cand", "gke-labs/eval-runner", "main", "3333333", now, "", v1alpha1.RunPhaseRunning, nil, nil)
+		prRun.Labels[consumer.LabelPR] = "10"
+		manualRun := makeBaseRun("manual-run", "gke-labs/eval-runner", "main", "4444444", now, "", v1alpha1.RunPhaseRunning, nil, nil)
+		delete(manualRun.Labels, consumer.LabelBranch)
+
+		fakeClient := fake.NewClientBuilder().WithScheme(setupScheme(t)).
+			WithStatusSubresource(&v1alpha1.Run{}).
+			WithObjects(baseCompleted, baseFailed, prRun, manualRun).Build()
+
+		var triggers atomic.Int32
+		reconciler := &RunReconciler{
+			Client:                fakeClient,
+			OnBaselineRunTerminal: func() { triggers.Add(1) },
+		}
+
+		setPhase := func(name string, phase v1alpha1.RunPhase) {
+			t.Helper()
+			err := reconciler.updateRunStatus(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, func(status *v1alpha1.RunStatus, _ int64) {
+				status.Phase = phase
+			})
+			if err != nil {
+				t.Fatalf("updateRunStatus(%s, %s): %v", name, phase, err)
+			}
+		}
+
+		setPhase("base-1111111", v1alpha1.RunPhaseCompleted)
+		setPhase("base-1111111", v1alpha1.RunPhaseCompleted) // already terminal -> must not re-trigger
+		setPhase("base-2222222", v1alpha1.RunPhaseFailed)
+		setPhase("pr-10-cand", v1alpha1.RunPhaseCompleted)
+		setPhase("manual-run", v1alpha1.RunPhaseCompleted)
+
+		if got := triggers.Load(); got != 2 {
+			t.Fatalf("expected 2 reactive triggers (baseline Completed + baseline Failed), got %d", got)
 		}
 	})
 }
