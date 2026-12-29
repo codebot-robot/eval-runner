@@ -37,6 +37,7 @@ spec:
     - protocol: TCP
       port: 9090
 ---
+# Defense-in-depth NetworkPolicy for evalSet companion mock pods.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -49,6 +50,16 @@ spec:
   policyTypes:
   - Ingress
   - Egress
+  # Deny-all egress baseline. Because Kubernetes NetworkPolicy egress rules are
+  # additive across matching policies, when Service Portal interception is active
+  # (service-portal.gke.io/intercept: "true"), this composes with the
+  # controller-managed eval-runner-sandbox-service-portal-egress policy so
+  # intercepted mock pods can reach only the local portal-node-agent ports
+  # (UDP/TCP 1053, TCP 8080, TCP 8443), while host-side PORTAL_EG_<iface>
+  # netfilter rules and each mock's peer-mock-only Service Portal EgressPolicy
+  # enforce fail-closed zero-internet egress. When Service Portal interception is
+  # disabled, mock pods omit the intercept label and this rule enforces deny-all
+  # egress on its own.
   egress: []
   ingress:
   - from:
@@ -64,9 +75,11 @@ spec:
       podSelector:
         matchLabels:
           app: portal-node-agent
-    # portal-node-agent runs with hostNetwork: true, so cross-node proxy traffic
-    # arrives from node IPs and the controller has no ClusterRole to list nodes.
-    # Untrusted sandbox pods are blocked from reaching mock pod IPs directly by
+    # Service Portal currently enforces egress only, so this policy provides
+    # defense-in-depth ingress control. portal-node-agent runs with
+    # hostNetwork: true, so cross-node Service Portal traffic arrives from node
+    # IPs and the controller has no ClusterRole to list nodes. Untrusted sandbox
+    # pods are blocked from reaching mock pod IPs directly by
     # eval-runner-sandbox-egress and host-side PORTAL_EG_<iface> netfilter rules.
     - ipBlock:
         cidr: 10.0.0.0/8
