@@ -18,12 +18,15 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/scheduler"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -34,6 +37,12 @@ import (
 )
 
 const resourcePoolDinD = "dind"
+
+type runHistoryKey struct {
+	repo   string
+	branch string
+	model  string
+}
 
 // resourcePool describes a finite cluster-wide resource cap governed by ROI scheduling.
 type resourcePool struct {
@@ -58,6 +67,10 @@ type resourceScheduler struct {
 	poolsReady bool
 	competing  map[string][]scheduler.ScoredAction
 	scanned    bool
+
+	namespaceRuns       []*v1alpha1.Run
+	namespaceRunsLoaded bool
+	runHistories        map[runHistoryKey]*pooling.HistoryEstimate
 
 	runAffinities             map[string]map[string]string
 	comparisonsLoaded         bool
@@ -298,6 +311,7 @@ func (s *resourceScheduler) yieldIdleWarmSandboxes(
 		return dispatches, err
 	}
 	yielded := make(map[int]warmYieldDecision)
+	ownAffinity, ownHistory := s.evalAffinityForRun(ctx, s.run), s.historyForRun(ctx, s.run)
 	for _, pool := range s.pools {
 		if pool.matchesEvalSet == nil {
 			continue
@@ -312,7 +326,7 @@ func (s *resourceScheduler) yieldIdleWarmSandboxes(
 				freedFromPool++
 				continue
 			}
-			candidates = append(candidates, warmYieldCandidate{index: i, scored: scheduler.Score(s.reconciler.buildEvalAction(s.run, dispatch.selectedTask, dispatch.manifestTask, s.evalAffinityForRun(ctx, s.run)[dispatch.selectedTask.ID], 0, true))})
+			candidates = append(candidates, warmYieldCandidate{index: i, scored: scheduler.Score(s.reconciler.buildEvalAction(s.run, dispatch.selectedTask, dispatch.manifestTask, ownAffinity[dispatch.selectedTask.ID], ownHistory, 0, true))})
 		}
 		if len(candidates) == 0 {
 			continue
@@ -378,20 +392,38 @@ func (s *resourceScheduler) competingActions(ctx context.Context, poolName strin
 	return s.competing[poolName], nil
 }
 
+func (s *resourceScheduler) listNamespaceRuns(ctx context.Context) ([]*v1alpha1.Run, error) {
+	if s == nil || s.reconciler == nil || s.run == nil || s.reconciler.runClient() == nil {
+		return nil, nil
+	}
+	if s.namespaceRunsLoaded {
+		return s.namespaceRuns, nil
+	}
+	var runList v1alpha1.RunList
+	if err := s.reconciler.runClient().List(ctx, &runList, client.InNamespace(s.run.Namespace)); err != nil {
+		return nil, fmt.Errorf("listing runs for resource scheduling: %w", err)
+	}
+	runs := make([]*v1alpha1.Run, len(runList.Items))
+	for i := range runList.Items {
+		runs[i] = &runList.Items[i]
+	}
+	s.namespaceRuns, s.namespaceRunsLoaded = runs, true
+	return runs, nil
+}
+
 func (s *resourceScheduler) scanCompetingActions(ctx context.Context) error {
 	if err := s.ensurePools(ctx); err != nil {
 		return err
 	}
-	var runList v1alpha1.RunList
-	if err := s.reconciler.runClient().List(ctx, &runList, client.InNamespace(s.run.Namespace)); err != nil {
-		return fmt.Errorf("listing active runs for resource scheduling: %w", err)
+	runs, err := s.listNamespaceRuns(ctx)
+	if err != nil {
+		return err
 	}
 	logger := logf.FromContext(ctx)
 	needPrebuilds := slices.ContainsFunc(s.pools, func(pool resourcePool) bool { return pool.matchesPrebuild != nil })
 	var prebuildSandboxesByRun map[string]map[string]sandboxv1beta1.Sandbox
 	competingByPool := make(map[string][]scheduler.ScoredAction, len(s.pools))
-	for i := range runList.Items {
-		candidate := &runList.Items[i]
+	for _, candidate := range runs {
 		if (candidate.Name == s.run.Name && candidate.Namespace == s.run.Namespace) || !candidate.DeletionTimestamp.IsZero() ||
 			candidate.Status.Phase != v1alpha1.RunPhaseRunning || isRunSuperseded(candidate) || countPendingEvals(candidate.Status.Evals) == 0 {
 			continue
@@ -406,11 +438,11 @@ func (s *resourceScheduler) scanCompetingActions(ctx context.Context) error {
 					return err
 				}
 			}
-			candidateAffinity := s.evalAffinityForRun(ctx, candidate)
+			candidateAffinity, candidateHistory := s.evalAffinityForRun(ctx, candidate), s.historyForRun(ctx, candidate)
 			for _, pool := range s.pools {
-				competingByPool[pool.name] = append(competingByPool[pool.name], s.reconciler.collectPendingEvalActions(candidate, candidatePlan, pool, candidateAffinity)...)
+				competingByPool[pool.name] = append(competingByPool[pool.name], s.reconciler.collectPendingEvalActions(candidate, candidatePlan, pool, candidateAffinity, candidateHistory)...)
 				if pendingPrebuilds && pool.matchesPrebuild != nil {
-					competingByPool[pool.name] = append(competingByPool[pool.name], s.reconciler.collectPendingPrebuildRank(candidate, candidatePlan, pool, nil, prebuildSandboxesByRun[candidate.Name], candidateAffinity).Ranked...)
+					competingByPool[pool.name] = append(competingByPool[pool.name], s.reconciler.collectPendingPrebuildRank(candidate, candidatePlan, pool, nil, prebuildSandboxesByRun[candidate.Name], candidateAffinity, candidateHistory).Ranked...)
 				}
 			}
 		}
@@ -492,7 +524,7 @@ func (s *resourceScheduler) reserveEvalPoolSlots(ctx context.Context, plan *eval
 	}
 	var ownRanked []scheduler.ScoredAction
 	if len(competingRanked) > 0 {
-		ownRanked = s.reconciler.collectPendingEvalActions(s.run, plan, pool, s.evalAffinityForRun(ctx, s.run))
+		ownRanked = s.reconciler.collectPendingEvalActions(s.run, plan, pool, s.evalAffinityForRun(ctx, s.run), s.historyForRun(ctx, s.run))
 	}
 	return s.reservePoolSlots(ctx, pool, "eval sandbox", ownRanked, competingRanked, desiredSlots)
 }
@@ -618,23 +650,23 @@ func (s *resourceScheduler) gatePooledResourceLease(ctx context.Context, poolNam
 }
 
 // evalSetBootAction returns the bootIndex-th highest-ROI ready pending eval action for booting a cold sandbox in evalSetName.
-func (r *RunReconciler) evalSetBootAction(run *v1alpha1.Run, plan *evalSetPlan, evalSetName string, pool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, bootIndex int, evalAffinity map[string]string) (scheduler.Action, bool) {
-	return r.evalSetPoolAction(run, plan, evalSetName, pool, prebuildPhases, bootIndex, evalAffinity, false)
+func (r *RunReconciler) evalSetBootAction(run *v1alpha1.Run, plan *evalSetPlan, evalSetName string, pool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, bootIndex int, evalAffinity map[string]string, history *pooling.HistoryEstimate) (scheduler.Action, bool) {
+	return r.evalSetPoolAction(run, plan, evalSetName, pool, prebuildPhases, bootIndex, evalAffinity, history, false)
 }
 
-func (r *RunReconciler) evalSetPoolAction(run *v1alpha1.Run, plan *evalSetPlan, evalSetName string, pool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, bootIndex int, evalAffinity map[string]string, warmSandbox bool) (scheduler.Action, bool) {
+func (r *RunReconciler) evalSetPoolAction(run *v1alpha1.Run, plan *evalSetPlan, evalSetName string, pool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, bootIndex int, evalAffinity map[string]string, history *pooling.HistoryEstimate, warmSandbox bool) (scheduler.Action, bool) {
 	evalSet, exists := plan.taskSetsByName[evalSetName]
 	if !exists {
 		return scheduler.Action{}, false
 	}
 	setupCost := 0.0
 	if !warmSandbox {
-		setupCost = r.evalSetSetupCost(evalSet, pool)
+		setupCost = r.evalSetSetupCost(evalSet, pool, history)
 	}
 	var candidates []scheduler.Action
 	for _, evalStatus := range run.Status.Evals {
 		if manifestEval, ok := plan.manifestTasksByID[evalStatus.ID]; ok && evalStatus.Phase == v1alpha1.EvalPhasePending && plan.pooledTaskSetByTaskID[evalStatus.ID] == evalSetName && isTaskPrebuildReady(evalStatus.ID, evalSetName, plan, prebuildPhases) {
-			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], setupCost, warmSandbox))
+			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], history, setupCost, warmSandbox))
 		}
 	}
 	result := scheduler.Rank(candidates)
@@ -677,7 +709,7 @@ func (s *resourceScheduler) canAdoptParkedEvalSetSandbox(
 		if len(competingRanked) == 0 {
 			continue
 		}
-		warmAction, ok := s.reconciler.evalSetPoolAction(s.run, plan, evalSetName, evalSetPool, prebuildPhases, adoptIndex, s.evalAffinityForRun(ctx, s.run), true)
+		warmAction, ok := s.reconciler.evalSetPoolAction(s.run, plan, evalSetName, evalSetPool, prebuildPhases, adoptIndex, s.evalAffinityForRun(ctx, s.run), s.historyForRun(ctx, s.run), true)
 		if !ok {
 			return false, nil
 		}
@@ -728,7 +760,7 @@ func (s *resourceScheduler) reservePrebuildSlots(
 		if plan == nil {
 			plan = buildEvalSetPlan(manifest)
 		}
-		ownResult := s.reconciler.collectPendingPrebuildRank(s.run, plan, pool, supersededPrebuilds, sandboxesByPrebuild, s.evalAffinityForRun(ctx, s.run))
+		ownResult := s.reconciler.collectPendingPrebuildRank(s.run, plan, pool, supersededPrebuilds, sandboxesByPrebuild, s.evalAffinityForRun(ctx, s.run), s.historyForRun(ctx, s.run))
 		if len(ownResult.Ranked)+len(ownResult.Skipped) == 0 {
 			continue
 		}
@@ -769,10 +801,17 @@ func (s *resourceScheduler) reservePrebuildSlots(
 	return deferred, combineReleases(releases), nil
 }
 
-// evalSetSetupCost estimates cold evalSet setup seconds from observed pool timing or setupTimeoutSeconds.
-func (r *RunReconciler) evalSetSetupCost(evalSet v1alpha1.ManifestEvalSet, pool *evalSetPool) float64 {
+// evalSetSetupCost estimates cold evalSet setup seconds from observed pool timing,
+// branch history, or setupTimeoutSeconds.
+func (r *RunReconciler) evalSetSetupCost(evalSet v1alpha1.ManifestEvalSet, pool *evalSetPool, history *pooling.HistoryEstimate) float64 {
 	if pool != nil && pool.timing != nil && pool.timing.Setup != nil && pool.timing.Setup.TotalDurationMilliseconds > 0 && pool.timing.Setup.CompletedCount+pool.timing.Setup.FailedCount > 0 {
 		return float64(pool.timing.Setup.TotalDurationMilliseconds) / float64(pool.timing.Setup.CompletedCount+pool.timing.Setup.FailedCount) / 1000.0
+	}
+	if history != nil {
+		if index := slices.IndexFunc(history.EvalSets, func(estimate pooling.EvalSetEstimate) bool { return estimate.Name == evalSet.Name }); index >= 0 &&
+			history.EvalSets[index].ExpectedSetupDurationSeconds > 0 && !math.IsInf(history.EvalSets[index].ExpectedSetupDurationSeconds, 0) {
+			return history.EvalSets[index].ExpectedSetupDurationSeconds
+		}
 	}
 	if len(evalSet.SetupCommand) > 0 {
 		return max(r.effectiveEvalSetSetupTimeout(evalSet).Seconds(), 0)
@@ -782,7 +821,7 @@ func (r *RunReconciler) evalSetSetupCost(evalSet v1alpha1.ManifestEvalSet, pool 
 
 // collectPendingPrebuildRank ranks ready pending prebuilds matching pool from unlocked pending evals (cold setup once per evalSet, warm thereafter).
 func (r *RunReconciler) collectPendingPrebuildRank(
-	run *v1alpha1.Run, plan *evalSetPlan, pool resourcePool, supersededPrebuilds map[string]string, sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox, evalAffinity map[string]string,
+	run *v1alpha1.Run, plan *evalSetPlan, pool resourcePool, supersededPrebuilds map[string]string, sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox, evalAffinity map[string]string, history *pooling.HistoryEstimate,
 ) scheduler.Result {
 	if pool.matchesPrebuild == nil {
 		return scheduler.Result{}
@@ -811,9 +850,9 @@ func (r *RunReconciler) collectPendingPrebuildRank(
 			}
 			setupCost, warmSandbox := 0.0, false
 			if evalSetName, pooled := plan.pooledTaskSetByTaskID[evalStatus.ID]; pooled {
-				setupCost, warmSandbox, seenEvalSet[evalSetName] = r.evalSetSetupCost(plan.taskSetsByName[evalSetName], evalSetPools.pools[evalSetName]), seenEvalSet[evalSetName], true
+				setupCost, warmSandbox, seenEvalSet[evalSetName] = r.evalSetSetupCost(plan.taskSetsByName[evalSetName], evalSetPools.pools[evalSetName], history), seenEvalSet[evalSetName], true
 			}
-			unlocked = append(unlocked, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], setupCost, warmSandbox))
+			unlocked = append(unlocked, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], history, setupCost, warmSandbox))
 		}
 		candidates = append(candidates, scheduler.Action{ID: fmt.Sprintf("%s/%s/prebuild/%s", run.Namespace, run.Name, prebuildStatus.Name), Kind: scheduler.ActionPrebuild, ExecutionCost: max(r.effectivePrebuildTimeout(manifestPrebuild).Seconds(), 1), Unlocked: unlocked})
 	}
@@ -822,7 +861,7 @@ func (r *RunReconciler) collectPendingPrebuildRank(
 
 // collectPendingEvalActions scores and caps a Run's ready pending evals
 // matching pool (pooled evalSets and standalone evals) to its remaining slot budget.
-func (r *RunReconciler) collectPendingEvalActions(run *v1alpha1.Run, plan *evalSetPlan, pool resourcePool, evalAffinity map[string]string) []scheduler.ScoredAction {
+func (r *RunReconciler) collectPendingEvalActions(run *v1alpha1.Run, plan *evalSetPlan, pool resourcePool, evalAffinity map[string]string, history *pooling.HistoryEstimate) []scheduler.ScoredAction {
 	if pool.matchesEval == nil && pool.matchesEvalSet == nil {
 		return nil
 	}
@@ -849,7 +888,7 @@ func (r *RunReconciler) collectPendingEvalActions(run *v1alpha1.Run, plan *evalS
 		evalSetPool := evalSetPools.getOrCreatePool(evalSetName)
 		if needed := min(desiredAdditionalTaskSetSandboxes(evalSet, evalSetPool, pendingReadyByEvalSet[evalSetName], r.maxEvalSetSetupFailures()), runAvailable); needed > 0 {
 			neededByEvalSet[evalSetName] = needed
-			setupCostByEvalSet[evalSetName] = r.evalSetSetupCost(evalSet, evalSetPool)
+			setupCostByEvalSet[evalSetName] = r.evalSetSetupCost(evalSet, evalSetPool, history)
 		}
 	}
 	var candidates []scheduler.Action
@@ -861,10 +900,10 @@ func (r *RunReconciler) collectPendingEvalActions(run *v1alpha1.Run, plan *evalS
 		}
 		if evalSetName, pooled := plan.pooledTaskSetByTaskID[evalStatus.ID]; pooled {
 			if neededByEvalSet[evalSetName] > 0 && isTaskPrebuildReady(evalStatus.ID, evalSetName, plan, prebuildPhases) {
-				pooledByEvalSet[evalSetName] = append(pooledByEvalSet[evalSetName], r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], setupCostByEvalSet[evalSetName], false))
+				pooledByEvalSet[evalSetName] = append(pooledByEvalSet[evalSetName], r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], history, setupCostByEvalSet[evalSetName], false))
 			}
 		} else if pool.matchesEval != nil && pool.matchesEval(manifestEval) && arePrebuildsReady(plan.requiredPrebuildsByEvalID[evalStatus.ID], prebuildPhases) {
-			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], 0, false))
+			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], history, 0, false))
 		}
 	}
 	for _, evalSetName := range readyEvalSetOrder {
@@ -972,8 +1011,62 @@ func comparisonEvalAffinity(comparison *v1alpha1.Comparison, run *v1alpha1.Run) 
 	return affinities, len(affinities) > 0
 }
 
+// historyForRun computes historical branch estimates at most once per
+// (repo, branch, model) per reconcile from informer-cached namespace Runs.
+func (s *resourceScheduler) historyForRun(ctx context.Context, run *v1alpha1.Run) *pooling.HistoryEstimate {
+	if s == nil || s.reconciler == nil || s.run == nil || run == nil {
+		return nil
+	}
+	model := strings.TrimSpace(run.Spec.Model)
+	repo := resolveHistoryRepoRef(run)
+	if model == "" || repo.IsZero() {
+		return nil
+	}
+	branch := strings.TrimSpace(run.Labels[consumer.LabelBranch])
+	key := runHistoryKey{repo: strings.ToLower(repo.String()), branch: branch, model: model}
+	if cached, exists := s.runHistories[key]; exists {
+		return cached
+	}
+	runs, err := s.listNamespaceRuns(ctx)
+	if err != nil {
+		logf.FromContext(ctx).V(1).Info("Unable to list Runs for historical scheduling; falling back to timeouts", "run", run.Name, "error", err)
+		return nil
+	}
+	var estimate *pooling.HistoryEstimate
+	if len(runs) > 0 {
+		estimate = pooling.EstimateHistory(runs, pooling.HistoryEstimateOptions{Repository: repo, Branch: branch, Model: model})
+		if estimate != nil && estimate.RunCount == 0 {
+			estimate = nil
+		}
+	}
+	if s.runHistories == nil {
+		s.runHistories = make(map[runHistoryKey]*pooling.HistoryEstimate)
+	}
+	s.runHistories[key] = estimate
+	return estimate
+}
+
+func resolveHistoryRepoRef(run *v1alpha1.Run) forge.RepoRef {
+	if run == nil {
+		return forge.RepoRef{}
+	}
+	parsed, ok := forge.ParseRepoURL(run.Spec.Repo.URL)
+	if !ok {
+		parsed, ok = forge.RepoRefFromOwnerName(run.Spec.Repo.URL)
+	}
+	if run.Labels[consumer.LabelPR] != "" && strings.TrimSpace(run.Labels[consumer.LabelTargetRepo]) != "" {
+		if target := resolveRunRepoRef(run); !target.IsZero() && (!ok || !parsed.Equal(target)) {
+			return target
+		}
+	}
+	if ok {
+		return parsed
+	}
+	return resolveRunRepoRef(run)
+}
+
 func (r *RunReconciler) buildEvalAction(
-	run *v1alpha1.Run, evalStatus v1alpha1.EvalStatus, manifestEval v1alpha1.ManifestEval, evalAffinity string, setupCost float64, warmSandbox bool,
+	run *v1alpha1.Run, evalStatus v1alpha1.EvalStatus, manifestEval v1alpha1.ManifestEval, evalAffinity string, history *pooling.HistoryEstimate, setupCost float64, warmSandbox bool,
 ) scheduler.Action {
 	origin := scheduler.OriginBranchHead
 	if run.Labels[LabelRole] == RoleCandidateBackfill {
@@ -994,10 +1087,11 @@ func (r *RunReconciler) buildEvalAction(
 	if sampleRange == nil {
 		sampleRange = EffectiveSampleRange(run.Spec)
 	}
-	existing := max(evalStatus.Samples, evalStatus.SamplesDone)
+	rangeOffset := 0
 	if sampleRange != nil && sampleRange.Start > 1 {
-		existing += sampleRange.Start - 1
+		rangeOffset = sampleRange.Start - 1
 	}
+	existing := max(evalStatus.Samples, evalStatus.SamplesDone) + rangeOffset
 	additional := max(taskRequestedWindowSize(run.Spec, evalStatus), 1)
 	perSampleCost := max(r.executionStepTimeout().Seconds(), 1)
 	if manifestEval.TimeoutSeconds != nil && *manifestEval.TimeoutSeconds > 0 {
@@ -1005,10 +1099,34 @@ func (r *RunReconciler) buildEvalAction(
 	} else if manifestEval.Agent != nil && manifestEval.Agent.TimeoutSeconds != nil && *manifestEval.Agent.TimeoutSeconds > 0 {
 		perSampleCost = float64(*manifestEval.Agent.TimeoutSeconds)
 	}
+	var priorSamples float64
+	var observedRate *float64
+	if history != nil && evalStatus.ID != "" {
+		evalEstimate := history.Eval(evalStatus.ID)
+		sampleDuration := evalEstimate.ExpectedSampleDurationSeconds
+		if sampleDuration <= 0 {
+			sampleDuration = evalEstimate.ExpectedDurationSeconds
+		}
+		if sampleDuration > 0 && !math.IsInf(sampleDuration, 0) {
+			perSampleCost = sampleDuration
+		}
+		if run.Labels[consumer.LabelPR] == "" && strings.TrimSpace(run.Labels[consumer.LabelBranch]) != "" && evalEstimate.Samples > 0 {
+			priorSamples = float64(max(evalEstimate.Samples-rangeOffset, 0))
+			totalSamples := evalEstimate.Samples
+			totalSuccesses := max(evalEstimate.Samples-evalEstimate.Failures, 0)
+			if evalStatus.Samples > 0 {
+				totalSamples += evalStatus.Samples
+				totalSuccesses += min(max(evalStatus.Successes, 0), evalStatus.Samples)
+			}
+			rate := float64(totalSuccesses) / float64(totalSamples)
+			observedRate = &rate
+		}
+	}
 	return scheduler.Action{
 		ID: fmt.Sprintf("%s/%s/eval/%s", run.Namespace, run.Name, evalStatus.ID), Kind: scheduler.ActionEval,
-		Origin: origin, ExistingSamples: existing, AdditionalSamples: additional,
-		ExecutionCost: perSampleCost * float64(additional), SetupCost: setupCost, WarmSandbox: warmSandbox, Superseded: isRunSuperseded(run),
+		Origin: origin, ExistingSamples: existing, PriorSamples: priorSamples, AdditionalSamples: additional,
+		ObservedRate: observedRate, ExecutionCost: perSampleCost * float64(additional), SetupCost: setupCost,
+		WarmSandbox: warmSandbox, Superseded: isRunSuperseded(run),
 	}
 }
 
@@ -1019,6 +1137,7 @@ func (r *RunReconciler) rankPendingEvals(
 	evals []v1alpha1.EvalStatus,
 	manifestEvalsByID map[string]v1alpha1.ManifestEval,
 	evalAffinity map[string]string,
+	history *pooling.HistoryEstimate,
 	warmSandbox bool,
 ) []v1alpha1.EvalStatus {
 	if countPendingEvals(evals) <= 1 {
@@ -1032,7 +1151,7 @@ func (r *RunReconciler) rankPendingEvals(
 	for i, evalStatus := range evals {
 		roi := 0.0
 		if evalStatus.Phase == v1alpha1.EvalPhasePending {
-			roi = scheduler.Score(r.buildEvalAction(run, evalStatus, manifestEvalsByID[evalStatus.ID], evalAffinity[evalStatus.ID], 0, warmSandbox)).ROI
+			roi = scheduler.Score(r.buildEvalAction(run, evalStatus, manifestEvalsByID[evalStatus.ID], evalAffinity[evalStatus.ID], history, 0, warmSandbox)).ROI
 		}
 		scored[i] = scoredEval{eval: evalStatus, roi: roi}
 	}

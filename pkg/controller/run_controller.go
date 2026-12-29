@@ -44,6 +44,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/pki"
+	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/readwrites"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/stats"
@@ -4064,7 +4065,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 		availableSlots -= adoptedCount
 		if adoptedCount > 0 && availableSlots > 0 {
-			remainingAllocations := r.planSlotAllocations(run, evalSetPlan, fullEvalSlotBudget(availableSlots), nil)
+			remainingAllocations := r.planSlotAllocations(run, evalSetPlan, fullEvalSlotBudget(availableSlots), nil, nil)
 			availableSlots = min(availableSlots, len(remainingAllocations.taskSetBootOrder)+remainingAllocations.standaloneSlots)
 		}
 	}
@@ -4076,10 +4077,12 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	defer releaseEvalSlots()
 	if slotBudget.totalSlots > 0 {
 		var evalAffinity map[string]string
+		var evalHistory *pooling.HistoryEstimate
 		if countPendingEvals(standaloneTasks) > 1 {
 			evalAffinity = poolScheduler.evalAffinityForRun(ctx, run)
+			evalHistory = poolScheduler.historyForRun(ctx, run)
 		}
-		allocations := r.planSlotAllocations(run, evalSetPlan, slotBudget, evalAffinity)
+		allocations := r.planSlotAllocations(run, evalSetPlan, slotBudget, evalAffinity, evalHistory)
 		if len(allocations.taskSetBootOrder) > 0 {
 			if bootErr := r.bootEvalSetSandboxes(ctx, req, run, evalSetPlan, allocations.taskSetBootOrder, &taskSetResult, poolScheduler); bootErr != nil {
 				return ctrl.Result{}, bootErr
@@ -4092,7 +4095,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			}
 			prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
 			requiredPrebuildsByEval := evalSetPlan.requiredPrebuildsByEvalID
-			candidateStandaloneTasks := r.rankPendingEvals(run, standaloneTasks, evalSetPlan.manifestTasksByID, evalAffinity, false)
+			candidateStandaloneTasks := r.rankPendingEvals(run, standaloneTasks, evalSetPlan.manifestTasksByID, evalAffinity, evalHistory, false)
 			if allocations.standalonePlainSlots < allocations.standaloneSlots || allocations.standaloneKindSlots < allocations.standaloneSlots {
 				candidateStandaloneTasks = capPendingStandaloneTasks(candidateStandaloneTasks, evalSetPlan.manifestTasksByID, requiredPrebuildsByEval, prebuildPhases, allocations.standalonePlainSlots, allocations.standaloneKindSlots)
 			}
@@ -4674,7 +4677,7 @@ func (r *RunReconciler) startPendingTask(
 			gcpProject = task.GCPProject
 			knownProjectNumber = task.GCPProjectNumber
 		} else if gcpConfig.usePool {
-			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, r.buildEvalAction(run, task, *manifestTask, poolScheduler.evalAffinityForRun(ctx, run)[taskID], 0, false), "eval", taskID)
+			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, r.buildEvalAction(run, task, *manifestTask, poolScheduler.evalAffinityForRun(ctx, run)[taskID], poolScheduler.historyForRun(ctx, run), 0, false), "eval", taskID)
 			if !allowed {
 				return pendingTaskStartOutcome{waiting: true}
 			}
@@ -4730,7 +4733,7 @@ func (r *RunReconciler) startPendingTask(
 			gkeCluster = task.GKECluster
 			gkeClusterEndpoint = task.GKEClusterEndpoint
 		} else {
-			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, r.buildEvalAction(run, task, *manifestTask, poolScheduler.evalAffinityForRun(ctx, run)[taskID], 0, false), "eval", taskID)
+			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, r.buildEvalAction(run, task, *manifestTask, poolScheduler.evalAffinityForRun(ctx, run)[taskID], poolScheduler.historyForRun(ctx, run), 0, false), "eval", taskID)
 			if !allowed {
 				cleanupAcquiredResources()
 				return pendingTaskStartOutcome{waiting: true}

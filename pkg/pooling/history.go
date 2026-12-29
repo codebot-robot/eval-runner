@@ -41,18 +41,19 @@ type HistoryEstimateOptions struct {
 
 // EvalEstimate summarizes duration, failure likelihood, uncertainty, and error rate for a Task.
 type EvalEstimate struct {
-	ID                      string         `json:"id"`
-	EvalSet                 string         `json:"evalSet,omitempty"`
-	ExpectedDurationSeconds float64        `json:"expectedDurationSeconds"`
-	FailureLikelihood       float64        `json:"failureLikelihood"`
-	FailureLikelihoodCI     stats.Interval `json:"failureLikelihoodCI"`
-	Uncertainty             float64        `json:"uncertainty"`
-	Samples                 int            `json:"samples"`
-	Failures                int            `json:"failures"`
-	CrossModelSpread        float64        `json:"crossModelSpread,omitempty"`
-	InfrastructureErrorRate float64        `json:"infrastructureErrorRate"`
-	ObservationCount        int            `json:"observationCount"`
-	LastObservedAt          *time.Time     `json:"lastObservedAt,omitempty"`
+	ID                            string         `json:"id"`
+	EvalSet                       string         `json:"evalSet,omitempty"`
+	ExpectedDurationSeconds       float64        `json:"expectedDurationSeconds"`
+	ExpectedSampleDurationSeconds float64        `json:"expectedSampleDurationSeconds,omitempty"`
+	FailureLikelihood             float64        `json:"failureLikelihood"`
+	FailureLikelihoodCI           stats.Interval `json:"failureLikelihoodCI"`
+	Uncertainty                   float64        `json:"uncertainty"`
+	Samples                       int            `json:"samples"`
+	Failures                      int            `json:"failures"`
+	CrossModelSpread              float64        `json:"crossModelSpread,omitempty"`
+	InfrastructureErrorRate       float64        `json:"infrastructureErrorRate"`
+	ObservationCount              int            `json:"observationCount"`
+	LastObservedAt                *time.Time     `json:"lastObservedAt,omitempty"`
 }
 
 // EvalSetEstimate summarizes lifecycle durations and setup failure rate for a TaskSet.
@@ -79,7 +80,7 @@ type HistoryEstimate struct {
 
 type evalAccumulator struct {
 	taskSet                                                     string
-	scoredDurations, allDurations                               []float64
+	scoredDurations, sampleDurations, allDurations              []float64
 	samples, failures, attempts, infrastructureErrors, observed int
 	lastObservedAt                                              time.Time
 }
@@ -162,6 +163,7 @@ func estimateEvals(runs []*v1alpha1.Run, knownEvals []string) []EvalEstimate {
 					accumulator.allDurations = append(accumulator.allDurations, seconds)
 					if scoredSamples > 0 {
 						accumulator.scoredDurations = append(accumulator.scoredDurations, seconds)
+						accumulator.sampleDurations = append(accumulator.sampleDurations, seconds/float64(scoredSamples))
 					}
 				}
 			}
@@ -190,18 +192,23 @@ func finalizeEvalEstimate(taskID string, accumulator *evalAccumulator) EvalEstim
 	if len(durations) == 0 {
 		durations = accumulator.allDurations
 	}
+	sampleDurations := accumulator.sampleDurations
+	if len(sampleDurations) == 0 {
+		sampleDurations = accumulator.allDurations
+	}
 	return EvalEstimate{
-		ID:                      taskID,
-		EvalSet:                 accumulator.taskSet,
-		ExpectedDurationSeconds: stats.Median(durations),
-		FailureLikelihood:       failure.Point,
-		FailureLikelihoodCI:     failure.CI,
-		Uncertainty:             (failure.CI.Upper - failure.CI.Lower) / 2.0,
-		Samples:                 accumulator.samples,
-		Failures:                accumulator.failures,
-		InfrastructureErrorRate: ratio(accumulator.infrastructureErrors, accumulator.attempts),
-		ObservationCount:        accumulator.observed,
-		LastObservedAt:          timePointer(accumulator.lastObservedAt),
+		ID:                            taskID,
+		EvalSet:                       accumulator.taskSet,
+		ExpectedDurationSeconds:       stats.Median(durations),
+		ExpectedSampleDurationSeconds: stats.Median(sampleDurations),
+		FailureLikelihood:             failure.Point,
+		FailureLikelihoodCI:           failure.CI,
+		Uncertainty:                   (failure.CI.Upper - failure.CI.Lower) / 2.0,
+		Samples:                       accumulator.samples,
+		Failures:                      accumulator.failures,
+		InfrastructureErrorRate:       ratio(accumulator.infrastructureErrors, accumulator.attempts),
+		ObservationCount:              accumulator.observed,
+		LastObservedAt:                timePointer(accumulator.lastObservedAt),
 	}
 }
 

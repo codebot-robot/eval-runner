@@ -31,6 +31,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/pki"
+	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -3026,7 +3027,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 			pendingTasks = append(pendingTasks, task)
 		}
 		if len(pendingTasks) > 1 {
-			pendingTasks = r.rankPendingEvals(run, pendingTasks, plan.manifestTasksByID, poolScheduler.evalAffinityForRun(ctx, run), true)
+			pendingTasks = r.rankPendingEvals(run, pendingTasks, plan.manifestTasksByID, poolScheduler.evalAffinityForRun(ctx, run), poolScheduler.historyForRun(ctx, run), true)
 		}
 
 		taskIndex := 0
@@ -3354,6 +3355,7 @@ func (r *RunReconciler) planSlotAllocations(
 	plan *evalSetPlan,
 	budget evalSlotBudget,
 	evalAffinity map[string]string,
+	evalHistory *pooling.HistoryEstimate,
 ) slotAllocationPlan {
 	if budget.totalSlots <= 0 {
 		return slotAllocationPlan{}
@@ -3441,7 +3443,7 @@ func (r *RunReconciler) planSlotAllocations(
 		}
 		readyStandaloneEvals = append(readyStandaloneEvals, task)
 	}
-	readyStandaloneEvals = r.rankPendingEvals(run, readyStandaloneEvals, plan.manifestTasksByID, evalAffinity, false)
+	readyStandaloneEvals = r.rankPendingEvals(run, readyStandaloneEvals, plan.manifestTasksByID, evalAffinity, evalHistory, false)
 	standaloneSlots := 0
 	standalonePlainSlots := 0
 	standaloneKindSlots := 0
@@ -3605,7 +3607,7 @@ func (r *RunReconciler) adoptParkedEvalSetSandboxes(
 	if availableSlots <= 0 || !plan.hasPooledTasks() {
 		return 0, nil
 	}
-	desiredOrder := r.planSlotAllocations(run, plan, fullEvalSlotBudget(availableSlots), nil).taskSetBootOrder
+	desiredOrder := r.planSlotAllocations(run, plan, fullEvalSlotBudget(availableSlots), nil, nil).taskSetBootOrder
 	fingerprintsByEvalSet, wantedFingerprints := make(map[string]string), make(map[string]bool)
 	for _, evalSetName := range desiredOrder {
 		if _, computed := fingerprintsByEvalSet[evalSetName]; computed {
@@ -3845,7 +3847,7 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 		}
 
 		gatePooledLease := func(resourceType string) (func(), bool) {
-			action, ok := r.evalSetBootAction(run, plan, taskSetName, pool, prebuildPhases, bootedCountByEvalSet[taskSetName], poolScheduler.evalAffinityForRun(ctx, run))
+			action, ok := r.evalSetBootAction(run, plan, taskSetName, pool, prebuildPhases, bootedCountByEvalSet[taskSetName], poolScheduler.evalAffinityForRun(ctx, run), poolScheduler.historyForRun(ctx, run))
 			if !ok {
 				return func() {}, true
 			}
