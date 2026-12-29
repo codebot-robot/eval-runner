@@ -57,23 +57,27 @@ var originWeights = map[WorkOrigin]float64{
 
 // Action describes a candidate unit of work evaluated by Score and Rank.
 type Action struct {
-	ID                 string
-	Kind               ActionKind
-	Origin             WorkOrigin
-	UrgencyWeight      float64
-	ExistingSamples    int
-	PriorSamples       float64
-	AdditionalSamples  int
-	SampleCap          int
-	ObservedRate       *float64
+	ID              string
+	Kind            ActionKind
+	Origin          WorkOrigin
+	UrgencyWeight   float64
+	ExistingSamples int
+	// PriorSamples is the continuous effective prior count, not counted against SampleCap.
+	PriorSamples      float64
+	AdditionalSamples int
+	SampleCap         int
+	// ObservedRate is the observed rate in [0, 1]; pointer so 0.0 is distinct from unset.
+	ObservedRate *float64
+	// CurrentUncertainty is an explicit CI half-width overriding Wilson derivation from ObservedRate.
 	CurrentUncertainty float64
-	TargetCIHalfWidth  float64
-	ExecutionCost      float64
-	SetupCost          float64
-	WarmSandbox        bool
-	Superseded         bool
-	Decided            bool
-	Unlocked           []Action
+	// TargetCIHalfWidth is the zero-ROI stopping threshold for current uncertainty.
+	TargetCIHalfWidth float64
+	ExecutionCost     float64
+	SetupCost         float64
+	WarmSandbox       bool
+	Superseded        bool
+	Decided           bool
+	Unlocked          []Action
 }
 
 // ScoredAction pairs an Action with its value, marginal cost, ROI, and reason.
@@ -166,7 +170,7 @@ func scoreEval(action Action, marginalCost float64) ScoredAction {
 	if !isFinite(action.CurrentUncertainty) || action.CurrentUncertainty < 0 || action.CurrentUncertainty > 1 {
 		return ScoredAction{Action: action, Reason: "invalid current uncertainty"}
 	}
-	if !isFinite(action.TargetCIHalfWidth) || action.TargetCIHalfWidth < 0 {
+	if !isFinite(action.TargetCIHalfWidth) || action.TargetCIHalfWidth < 0 || action.TargetCIHalfWidth > 1 {
 		return ScoredAction{Action: action, Reason: "invalid target CI half-width"}
 	}
 	if action.SampleCap > 0 && action.ExistingSamples >= action.SampleCap {
@@ -287,9 +291,9 @@ func wilsonHalfWidth(rate, effectiveSamples float64) float64 {
 		rate = 1.0 - rate
 	}
 	zSquared := wilsonZ * wilsonZ
-	denominator := 1.0 + zSquared/effectiveSamples
-	center := (rate + zSquared/(2.0*effectiveSamples)) / denominator
-	margin := (wilsonZ / denominator) * math.Sqrt(rate*(1.0-rate)/effectiveSamples+zSquared/(4.0*effectiveSamples*effectiveSamples))
+	denominator := effectiveSamples + zSquared
+	center := (effectiveSamples*rate + zSquared/2.0) / denominator
+	margin := (wilsonZ / denominator) * math.Sqrt(effectiveSamples*rate*(1.0-rate)+zSquared/4.0)
 	lower := math.Max(0.0, center-margin)
 	upper := math.Min(1.0, center+margin)
 	return (upper - lower) / 2.0

@@ -121,11 +121,15 @@ func TestRank_InvalidInputsAndTieBreaking(t *testing.T) {
 		{ID: "neg-uncertainty", ExecutionCost: 10, CurrentUncertainty: -0.1},
 		{ID: "high-uncertainty", ExecutionCost: 10, CurrentUncertainty: 1.1},
 		{ID: "neg-target-ci", ExecutionCost: 10, TargetCIHalfWidth: -0.05},
+		{ID: "high-target-ci", ExecutionCost: 10, TargetCIHalfWidth: 5},
 		{ID: "bad-kind", Kind: "other", ExecutionCost: 10},
 		{ID: "bad-origin", Origin: "other", ExecutionCost: 10},
 	})
-	if len(invalid.Ranked) != 0 || len(invalid.Skipped) != 17 {
-		t.Fatalf("expected 0 ranked and 17 skipped, got %d and %d", len(invalid.Ranked), len(invalid.Skipped))
+	if len(invalid.Ranked) != 0 || len(invalid.Skipped) != 18 {
+		t.Fatalf("expected 0 ranked and 18 skipped, got %d and %d", len(invalid.Ranked), len(invalid.Skipped))
+	}
+	if highTarget := Score(Action{ID: "high-target-ci", ExecutionCost: 10, TargetCIHalfWidth: 5}); highTarget.Reason != "invalid target CI half-width" {
+		t.Fatalf("high TargetCIHalfWidth reason = %q, want %q", highTarget.Reason, "invalid target CI half-width")
 	}
 
 	tiedA := Rank([]Action{
@@ -172,8 +176,8 @@ func TestRank_UncertaintySensitivity(t *testing.T) {
 		t.Fatalf("expected explicit CurrentUncertainty to govern ranking, got %v", got)
 	}
 
-	est := stats.ProportionRate(0.75, 16, stats.DefaultConfidence)
-	if got, wantHalfWidth := wilsonHalfWidth(0.75, 16), (est.CI.Upper-est.CI.Lower)/2; math.Abs(got-wantHalfWidth) > 1e-12 {
+	estimate := stats.ProportionRate(0.75, 16, stats.DefaultConfidence)
+	if got, wantHalfWidth := wilsonHalfWidth(0.75, 16), (estimate.CI.Upper-estimate.CI.Lower)/2; math.Abs(got-wantHalfWidth) > 1e-12 {
 		t.Fatalf("wilsonHalfWidth(0.75, 16) = %v, want %v", got, wantHalfWidth)
 	}
 }
@@ -192,6 +196,11 @@ func TestRank_PriorSamplesAndInvalidation(t *testing.T) {
 	}
 	if !strings.Contains(result.Ranked[1].Reason, "prior=2.5") {
 		t.Errorf("expected prior context in reason, got %q", result.Ranked[1].Reason)
+	}
+
+	tinyPrior := Score(Action{ID: "tiny-prior", PriorSamples: math.SmallestNonzeroFloat64, ObservedRate: float64Pointer(1.0), ExecutionCost: 100})
+	if tinyPrior.ROI <= 0 || math.IsNaN(tinyPrior.ROI) || strings.Contains(tinyPrior.Reason, "NaN") {
+		t.Fatalf("expected finite positive ROI for tiny positive prior, got %+v", tinyPrior)
 	}
 }
 
