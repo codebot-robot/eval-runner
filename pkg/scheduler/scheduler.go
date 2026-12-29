@@ -19,7 +19,11 @@ import (
 	"fmt"
 	"math"
 	"slices"
+
+	"github.com/gke-labs/eval-runner/pkg/stats"
 )
+
+var wilsonZ = stats.NormalQuantile((1.0 + stats.DefaultConfidence) / 2.0)
 
 // ActionKind identifies the type of candidate action to score.
 type ActionKind string
@@ -53,19 +57,23 @@ var originWeights = map[WorkOrigin]float64{
 
 // Action describes a candidate unit of work evaluated by Score and Rank.
 type Action struct {
-	ID                string
-	Kind              ActionKind
-	Origin            WorkOrigin
-	UrgencyWeight     float64
-	ExistingSamples   int
-	AdditionalSamples int
-	SampleCap         int
-	ExecutionCost     float64
-	SetupCost         float64
-	WarmSandbox       bool
-	Superseded        bool
-	Decided           bool
-	Unlocked          []Action
+	ID                 string
+	Kind               ActionKind
+	Origin             WorkOrigin
+	UrgencyWeight      float64
+	ExistingSamples    int
+	PriorSamples       float64
+	AdditionalSamples  int
+	SampleCap          int
+	ObservedRate       *float64
+	CurrentUncertainty float64
+	TargetCIHalfWidth  float64
+	ExecutionCost      float64
+	SetupCost          float64
+	WarmSandbox        bool
+	Superseded         bool
+	Decided            bool
+	Unlocked           []Action
 }
 
 // ScoredAction pairs an Action with its value, marginal cost, ROI, and reason.
@@ -149,6 +157,18 @@ func scoreEval(action Action, marginalCost float64) ScoredAction {
 	if action.ExistingSamples < 0 || action.AdditionalSamples < 0 || action.SampleCap < 0 {
 		return ScoredAction{Action: action, Reason: "invalid sample count"}
 	}
+	if !isFinite(action.PriorSamples) || action.PriorSamples < 0 {
+		return ScoredAction{Action: action, Reason: "invalid prior sample count"}
+	}
+	if action.ObservedRate != nil && (!isFinite(*action.ObservedRate) || *action.ObservedRate < 0 || *action.ObservedRate > 1) {
+		return ScoredAction{Action: action, Reason: "invalid observed rate"}
+	}
+	if !isFinite(action.CurrentUncertainty) || action.CurrentUncertainty < 0 || action.CurrentUncertainty > 1 {
+		return ScoredAction{Action: action, Reason: "invalid current uncertainty"}
+	}
+	if !isFinite(action.TargetCIHalfWidth) || action.TargetCIHalfWidth < 0 {
+		return ScoredAction{Action: action, Reason: "invalid target CI half-width"}
+	}
 	if action.SampleCap > 0 && action.ExistingSamples >= action.SampleCap {
 		return ScoredAction{Action: action, Reason: "sample cap reached"}
 	}
@@ -170,8 +190,31 @@ func scoreEval(action Action, marginalCost float64) ScoredAction {
 		additional = min(additional, action.SampleCap-action.ExistingSamples)
 	}
 
-	// Diminishing uncertainty reduction consistent with 1/sqrt(n).
-	gain := 1/math.Sqrt(float64(action.ExistingSamples+1)) - 1/math.Sqrt(float64(action.ExistingSamples+additional+1))
+	effectiveSamples := float64(action.ExistingSamples) + action.PriorSamples
+	maxUncertainty := wilsonHalfWidth(0.5, effectiveSamples)
+	currentUncertainty := maxUncertainty
+	hasUncertainty := false
+	if action.CurrentUncertainty > 0 {
+		currentUncertainty = action.CurrentUncertainty
+		hasUncertainty = true
+	} else if action.ObservedRate != nil {
+		currentUncertainty = wilsonHalfWidth(*action.ObservedRate, effectiveSamples)
+		hasUncertainty = true
+	}
+
+	if action.TargetCIHalfWidth > 0 && currentUncertainty <= action.TargetCIHalfWidth {
+		return ScoredAction{
+			Action: action,
+			Reason: fmt.Sprintf("target CI half-width reached (%.3f <= %.3f)", currentUncertainty, action.TargetCIHalfWidth),
+		}
+	}
+
+	// Diminishing uncertainty reduction consistent with 1/sqrt(n), scaled by
+	// remaining uncertainty relative to worst-case p=0.5 Wilson uncertainty.
+	gain := 1/math.Sqrt(effectiveSamples+1) - 1/math.Sqrt(effectiveSamples+float64(additional)+1)
+	if hasUncertainty && maxUncertainty > 0 {
+		gain *= currentUncertainty / maxUncertainty
+	}
 	value := weight * gain
 	roi := value / marginalCost
 	if !isFinite(value) || !isFinite(roi) || roi <= 0 {
@@ -179,6 +222,12 @@ func scoreEval(action Action, marginalCost float64) ScoredAction {
 	}
 
 	context := fmt.Sprintf("n=%d+%d", action.ExistingSamples, additional)
+	if action.PriorSamples > 0 {
+		context += fmt.Sprintf(", prior=%g", action.PriorSamples)
+	}
+	if hasUncertainty {
+		context += fmt.Sprintf(", ci=%.3f", currentUncertainty)
+	}
 	if action.WarmSandbox {
 		context = "warm, " + context
 	} else if action.SetupCost > 0 {
@@ -228,6 +277,22 @@ func scorePrebuild(action Action, prebuildCost float64) ScoredAction {
 		ROI:          bestROI,
 		Reason:       fmt.Sprintf("prebuild unlocking %d/%d actions: value=%.3f cost=%.2f roi=%.4f", bestCount, len(action.Unlocked), bestValue, bestCost, bestROI),
 	}
+}
+
+func wilsonHalfWidth(rate, effectiveSamples float64) float64 {
+	if effectiveSamples <= 0 {
+		return 0.5
+	}
+	if rate > 0.5 {
+		rate = 1.0 - rate
+	}
+	zSquared := wilsonZ * wilsonZ
+	denominator := 1.0 + zSquared/effectiveSamples
+	center := (rate + zSquared/(2.0*effectiveSamples)) / denominator
+	margin := (wilsonZ / denominator) * math.Sqrt(rate*(1.0-rate)/effectiveSamples+zSquared/(4.0*effectiveSamples*effectiveSamples))
+	lower := math.Max(0.0, center-margin)
+	upper := math.Min(1.0, center+margin)
+	return (upper - lower) / 2.0
 }
 
 func isFinite(value float64) bool {
