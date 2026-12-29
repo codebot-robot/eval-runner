@@ -19,7 +19,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -32,14 +31,17 @@ import (
 	forgegithub "github.com/gke-labs/eval-runner/pkg/forge/github"
 	"github.com/gke-labs/eval-runner/pkg/forge/gitremote"
 	"github.com/gke-labs/eval-runner/pkg/options"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/version"
 	"github.com/gke-labs/eval-runner/pkg/webhook"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 var scheme = runtime.NewScheme()
@@ -82,15 +84,25 @@ func main() {
 	var showVersion bool
 
 	if err := webhook.BindFlags(flag.CommandLine, &webhookOptions); err != nil {
-		log.Fatalf("unable to bind webhook flags: %v", err)
+		fmt.Fprintf(os.Stderr, "unable to bind webhook flags: %v\n", err)
+		os.Exit(1)
 	}
 	flag.BoolVar(&showVersion, "version", false, "Print version information and exit")
+	klog.InitFlags(flag.CommandLine)
 	flag.Parse()
 
 	if showVersion {
 		fmt.Println(version.String())
 		os.Exit(0)
 	}
+
+	defer klog.Flush()
+	ctrllog.SetLogger(klog.NewKlogr())
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	logger := scoped.Log(ctx)
 
 	resolveOptions := []options.ResolveOption{
 		options.WithFlagSet(flag.CommandLine),
@@ -99,53 +111,55 @@ func main() {
 
 	bootstrapConfig, err := webhook.Resolve(nil, resolveOptions...)
 	if err != nil {
-		log.Fatalf("configuration error: %v", err)
+		logger.Error(err, "configuration error")
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
-	log.Printf("starting eval-runner-webhook %s on %s (namespace %s)", version.String(), bootstrapConfig.ListenAddr, bootstrapConfig.Namespace)
+	logger.Info("starting eval-runner-webhook", "version", version.String(), "listenAddr", bootstrapConfig.ListenAddr, "namespace", bootstrapConfig.Namespace)
 
 	restConfig, err := config.GetConfig()
 	if err != nil {
-		log.Fatalf("unable to get kubeconfig: %v", err)
+		logger.Error(err, "unable to get kubeconfig")
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	k8sClient, err := client.New(restConfig, client.Options{Scheme: scheme})
 	if err != nil {
-		log.Fatalf("unable to create kubernetes client: %v", err)
+		logger.Error(err, "unable to create kubernetes client")
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	configMap, err := webhook.LoadClusterConfig(ctx, k8sClient, bootstrapConfig.Namespace, bootstrapConfig.ConfigMapName)
 	if err != nil {
-		log.Printf("warning: could not load configmap %s/%s: %v", bootstrapConfig.Namespace, bootstrapConfig.ConfigMapName, err)
+		logger.Error(err, "could not load configmap", "namespace", bootstrapConfig.Namespace, "configmap", bootstrapConfig.ConfigMapName)
 	}
 
 	cfg, err := webhook.Resolve(configMap, resolveOptions...)
 	if err != nil {
-		log.Fatalf("configuration error: %v", err)
+		logger.Error(err, "configuration error")
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 	runClient, err := newRunClient(cfg.RunServerURL, scheme)
 	if err != nil {
-		log.Fatalf("unable to create sessionserver Run client: %v", err)
+		logger.Error(err, "unable to create sessionserver Run client")
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 	if runClient != nil {
-		log.Printf("using dedicated sessionserver for Run storage: %s", cfg.RunServerURL)
+		logger.Info("using dedicated sessionserver for Run storage", "url", cfg.RunServerURL)
 	} else {
-		log.Printf("using kube-apiserver for Run storage")
+		logger.Info("using kube-apiserver for Run storage")
 	}
 	cfg.Client = k8sClient
 	cfg.RunClient = runClient
 	cfg.ForgeRegistry = forge.NewDefaultRegistry(forgegithub.New(), gitremote.New())
 
 	if len(cfg.WebhookRepositories) == 0 {
-		log.Println("warning: webhookRepositories allow-list is empty; all repositories will be rejected (set to '*' to allow all)")
+		logger.Info("webhookRepositories allow-list is empty; all repositories will be rejected (set to '*' to allow all)")
 	} else {
-		log.Printf("webhookRepositories allow-list configured: %v", cfg.WebhookRepositories)
+		logger.Info("webhookRepositories allow-list configured", "repositories", cfg.WebhookRepositories)
 	}
 
-	log.Printf("allowedCloneHosts allow-list configured: %v", cfg.AllowedCloneHosts)
+	logger.Info("allowedCloneHosts allow-list configured", "hosts", cfg.AllowedCloneHosts)
 
 	server := webhook.NewServer(cfg)
 	server.Start()
@@ -161,19 +175,20 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("eval-runner-webhook listening on %s (namespace: %s, configmap: %s)", cfg.ListenAddr, cfg.Namespace, cfg.ConfigMapName)
+		logger.Info("eval-runner-webhook listening", "listenAddr", cfg.ListenAddr, "namespace", cfg.Namespace, "configmap", cfg.ConfigMapName)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("HTTP server failed: %v", err)
+			logger.Error(err, "HTTP server failed")
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Println("shutting down eval-runner-webhook gracefully...")
+	logger.Info("shutting down eval-runner-webhook gracefully")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		log.Printf("HTTP server shutdown error: %v", err)
+		logger.Error(err, "HTTP server shutdown error")
 	}
 }
