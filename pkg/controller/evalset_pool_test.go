@@ -6170,6 +6170,11 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	}
 	var mockSandbox sandboxv1beta1.Sandbox
 	must(kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: mockSandboxName}, &mockSandbox))
+	if mockSandbox.Labels[discovery.LabelServicePortalIntercept] != "true" ||
+		mockSandbox.Spec.PodTemplate.ObjectMeta.Labels[discovery.LabelServicePortalIntercept] != "true" {
+		t.Fatalf("expected %q=true on companion mock sandbox and pod template, got sandbox=%+v pod=%+v",
+			discovery.LabelServicePortalIntercept, mockSandbox.Labels, mockSandbox.Spec.PodTemplate.ObjectMeta.Labels)
+	}
 	mockSandbox.UID = "mock-uid-1"
 	must(kubeClient.Update(ctx, &mockSandbox))
 
@@ -6353,7 +6358,7 @@ func TestEvalSetPool_MockResetHooks(t *testing.T) {
 		authSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: discovery.EvalSetAuthSecretNameForSandbox(name), Namespace: run.Namespace}, Data: map[string][]byte{"token": []byte("test-token")}}
 		objects := []client.Object{owner, pod, authSecret}
 		for _, mock := range evalSet.Mocks {
-			mockSandbox, buildErr := discovery.BuildEvalSetMockSandbox(owner, evalSet.Name, mock, mock.Image, "")
+			mockSandbox, buildErr := discovery.BuildEvalSetMockSandbox(owner, evalSet.Name, mock, mock.Image, "", true)
 			if buildErr != nil {
 				t.Fatalf("build mock %s: %v", mock.Name, buildErr)
 			}

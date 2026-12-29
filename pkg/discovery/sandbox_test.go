@@ -3079,11 +3079,11 @@ func TestBuildEvalSetMockSandbox(t *testing.T) {
 		Reset:     &v1alpha1.ManifestMockHTTPEndpoint{Path: "/_admin/reset", Port: 9091},
 	}
 
-	if _, err := BuildEvalSetMockSandbox(&sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "missing-uid"}}, "kind-suite", mockService, "mock-github:v1", ""); err == nil {
+	if _, err := BuildEvalSetMockSandbox(&sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "missing-uid"}}, "kind-suite", mockService, "mock-github:v1", "", false); err == nil {
 		t.Fatalf("expected error when owner sandbox UID is empty")
 	}
 
-	mockSandbox, err := BuildEvalSetMockSandbox(ownerSandbox, "kind-suite", mockService, "registry.local/mock-github:sha1", "controller-1")
+	mockSandbox, err := BuildEvalSetMockSandbox(ownerSandbox, "kind-suite", mockService, "registry.local/mock-github:sha1", "controller-1", false)
 	if err != nil {
 		t.Fatalf("BuildEvalSetMockSandbox returned unexpected error: %v", err)
 	}
@@ -3096,8 +3096,14 @@ func TestBuildEvalSetMockSandbox(t *testing.T) {
 		t.Fatalf("unexpected ownerReferences: %+v", mockSandbox.OwnerReferences)
 	}
 	if mockSandbox.Labels[LabelRole] != RoleEvalSetMock || mockSandbox.Labels[LabelSandbox] != "" ||
-		mockSandbox.Labels[LabelRunName] != "" || mockSandbox.Labels[LabelServicePortalIntercept] != "" {
+		mockSandbox.Labels[LabelRunName] != "" {
 		t.Fatalf("unexpected labels: %+v", mockSandbox.Labels)
+	}
+	if _, exists := mockSandbox.Labels[LabelServicePortalIntercept]; exists {
+		t.Fatalf("expected %q label absent when servicePortalIntercept is false, got %+v", LabelServicePortalIntercept, mockSandbox.Labels)
+	}
+	if _, exists := mockSandbox.Spec.PodTemplate.ObjectMeta.Labels[LabelServicePortalIntercept]; exists {
+		t.Fatalf("expected pod template %q label absent when servicePortalIntercept is false, got %+v", LabelServicePortalIntercept, mockSandbox.Spec.PodTemplate.ObjectMeta.Labels)
 	}
 	if mockSandbox.Annotations[AnnotationEvalSetName] != "kind-suite" || mockSandbox.Annotations[AnnotationEvalSetMockName] != "github" ||
 		mockSandbox.Annotations[AnnotationControllerInstance] != "controller-1" {
@@ -3128,13 +3134,49 @@ func TestBuildEvalSetMockSandbox(t *testing.T) {
 		t.Fatalf("expected sorted env vars, got %+v", container.Env)
 	}
 
+	// Service Portal interception opts metadata and pod template labels in and injects CA env defaults without overriding mock.Env.
+	interceptedMock := mockService
+	interceptedMock.Env = map[string]string{
+		"B":                  "2",
+		"A":                  "1",
+		"CURL_CA_BUNDLE":     "/custom/ca.pem",
+		"REQUESTS_CA_BUNDLE": "",
+	}
+	interceptedSandbox, err := BuildEvalSetMockSandbox(ownerSandbox, "kind-suite", interceptedMock, "registry.local/mock-github:sha1", "controller-1", true)
+	if err != nil {
+		t.Fatalf("BuildEvalSetMockSandbox with interception returned unexpected error: %v", err)
+	}
+	if interceptedSandbox.Labels[LabelServicePortalIntercept] != "true" ||
+		interceptedSandbox.Spec.PodTemplate.ObjectMeta.Labels[LabelServicePortalIntercept] != "true" {
+		t.Fatalf("expected %q=true on sandbox and pod template labels, got sandbox=%+v pod=%+v",
+			LabelServicePortalIntercept, interceptedSandbox.Labels, interceptedSandbox.Spec.PodTemplate.ObjectMeta.Labels)
+	}
+	interceptedEnv := make(map[string]string, len(interceptedSandbox.Spec.PodTemplate.Spec.Containers[0].Env))
+	for _, envVar := range interceptedSandbox.Spec.PodTemplate.Spec.Containers[0].Env {
+		if _, duplicate := interceptedEnv[envVar.Name]; duplicate {
+			t.Fatalf("duplicate env var %q in %+v", envVar.Name, interceptedSandbox.Spec.PodTemplate.Spec.Containers[0].Env)
+		}
+		interceptedEnv[envVar.Name] = envVar.Value
+	}
+	wantEnv := map[string]string{
+		"A":                   "1",
+		"B":                   "2",
+		"CURL_CA_BUNDLE":      "/custom/ca.pem",
+		"GIT_SSL_CAINFO":      ServicePortalCACertificatePath,
+		"NODE_EXTRA_CA_CERTS": ServicePortalCACertificatePath,
+		"REQUESTS_CA_BUNDLE":  "",
+	}
+	if !reflect.DeepEqual(interceptedEnv, wantEnv) {
+		t.Fatalf("intercepted mock env = %+v, want %+v", interceptedEnv, wantEnv)
+	}
+
 	// Default readiness probe falls back to "/" on the first targetPort when readiness is omitted.
 	defaultMock := v1alpha1.ManifestMockService{
 		Name:   "metadata",
 		Image:  "ghcr.io/example/mock-metadata:v1",
 		Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"metadata.test"}, TargetPort: 8081}},
 	}
-	defaultSandbox, err := BuildEvalSetMockSandbox(ownerSandbox, "kind-suite", defaultMock, "", "")
+	defaultSandbox, err := BuildEvalSetMockSandbox(ownerSandbox, "kind-suite", defaultMock, "", "", false)
 	if err != nil {
 		t.Fatalf("BuildEvalSetMockSandbox default mock error: %v", err)
 	}
