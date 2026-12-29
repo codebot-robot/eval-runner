@@ -46,6 +46,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/readwrites"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	"github.com/gke-labs/eval-runner/pkg/version"
 	"github.com/go-logr/logr"
@@ -65,7 +66,6 @@ import (
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -604,7 +604,7 @@ func ensureAuthTokenSecret(ctx context.Context, kubeClient client.Client, apiRea
 func (r *RunReconciler) cleanupAuthToken(ctx context.Context, runNamespace, runName string, sandboxKey types.NamespacedName) {
 	r.deleteAuthToken(sandboxKey.String())
 	if err := r.pki().DeleteServerCertSecret(ctx, sandboxKey.Name); err != nil {
-		logger := log.FromContext(ctx)
+		logger := scoped.Log(ctx)
 		logger.V(1).Info("Failed to delete server cert secret", "sandbox", sandboxKey.Name, "error", err)
 	}
 	if runNamespace == "" {
@@ -617,7 +617,7 @@ func (r *RunReconciler) cleanupAuthToken(ctx context.Context, runNamespace, runN
 		},
 	}
 	if err := r.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
-		logger := log.FromContext(ctx)
+		logger := scoped.Log(ctx)
 		logger.V(1).Info("Failed to delete auth secret", "secret", secret.Name, "error", err)
 	}
 }
@@ -692,7 +692,7 @@ func (r *RunReconciler) ensureTaskAuthToken(ctx context.Context, run *v1alpha1.R
 func (r *RunReconciler) cleanupTaskAuthToken(ctx context.Context, runNamespace, runName, taskID string, sandboxKey types.NamespacedName) {
 	r.deleteAuthToken(sandboxKey.String())
 	if err := r.pki().DeleteServerCertSecret(ctx, sandboxKey.Name); err != nil {
-		logger := log.FromContext(ctx)
+		logger := scoped.Log(ctx)
 		logger.V(1).Info("Failed to delete task server cert secret", "sandbox", sandboxKey.Name, "error", err)
 	}
 	if runNamespace == "" {
@@ -705,7 +705,7 @@ func (r *RunReconciler) cleanupTaskAuthToken(ctx context.Context, runNamespace, 
 		},
 	}
 	if err := r.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
-		logger := log.FromContext(ctx)
+		logger := scoped.Log(ctx)
 		logger.V(1).Info("Failed to delete task auth secret", "secret", secret.Name, "error", err)
 	}
 }
@@ -878,7 +878,7 @@ func (r *RunReconciler) cleanRepositoryDirectory(
 		Command: []string{"rm", "-rf", "repo"},
 	})
 	if cleanErr != nil {
-		log.FromContext(ctx).V(1).Info("Failed to clean repo directory before git operation", "error", cleanErr)
+		scoped.Log(ctx).V(1).Info("Failed to clean repo directory before git operation", "error", cleanErr)
 		if timedOut || isUnavailableOrDialTimeout(cleanErr) || status.Code(cleanErr) == codes.Unauthenticated {
 			return timedOut, cleanErr
 		}
@@ -899,7 +899,7 @@ func (r *RunReconciler) fetchOrCloneRepository(
 	repositoryURL string,
 	commit string,
 ) (repositoryFetchResult, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 
 	if commit != "" {
 		if timedOut, cleanErr := r.cleanRepositoryDirectory(ctx, sandboxClient, deadline, stepTimeout); cleanErr != nil {
@@ -963,7 +963,7 @@ func (r *RunReconciler) fetchOrCloneRepositoryWithRetry(
 	repositoryURL string,
 	commit string,
 ) (repositoryFetchResult, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	sleepFunction := r.Sleep
 	if sleepFunction == nil {
 		sleepFunction = defaultSleep
@@ -1436,7 +1436,7 @@ func (r *RunReconciler) maxStderrLines() int {
 //  4. Delete sandbox when done, idempotent across restarts.
 //  5. On Run deletion, GC discovery sandbox and remove finalizer.
 func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 
 	sandboxNamespace := r.SandboxNamespace
 	if sandboxNamespace == "" {
@@ -2487,7 +2487,7 @@ func (r *RunReconciler) populateSandboxRepoFromGitMirror(
 }
 
 func (r *RunReconciler) populateDiscoveryRepoFromGitMirror(ctx context.Context, req ctrl.Request, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, sandboxClient sandboxclient.Client) (bool, ctrl.Result, error) {
-	log.FromContext(ctx).Info("Sandbox pod is ready; populating repository from git-mirror", "run", run.Name, "commit", run.Spec.Repo.Commit)
+	scoped.Log(ctx).Info("Sandbox pod is ready; populating repository from git-mirror", "run", run.Name, "commit", run.Spec.Repo.Commit)
 
 	ensureCtx, ensureCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
 	ensureErr := r.GitMirror.EnsureCommit(ensureCtx, run.Spec.Repo.URL, run.Spec.Repo.Commit)
@@ -2507,7 +2507,7 @@ func (r *RunReconciler) populateDiscoveryRepoFromGitMirror(ctx context.Context, 
 }
 
 func (r *RunReconciler) handleGitMirrorDiscoveryError(ctx context.Context, req ctrl.Request, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, stepName string, stepCtx context.Context, stepErr error) (bool, ctrl.Result, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	if ctx.Err() != nil && errors.Is(stepErr, context.Canceled) {
 		return true, ctrl.Result{}, ctx.Err()
 	}
@@ -2619,7 +2619,7 @@ func (r *RunReconciler) sandboxNamespace() string {
 }
 
 func (r *RunReconciler) recreateDiscoverySandbox(ctx context.Context, run *v1alpha1.Run) error {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	sandboxNamespace := r.sandboxNamespace()
 	sandboxName := discovery.SandboxNameForRun(run.Name)
 	sandboxKey := types.NamespacedName{Namespace: sandboxNamespace, Name: sandboxName}
@@ -2721,7 +2721,7 @@ func (r *RunReconciler) resolveEndpointWithReader(ctx context.Context, reader cl
 		return "", nil
 	}
 	if !apierrors.IsNotFound(err) {
-		log.FromContext(ctx).V(1).Info("failed to get pod for endpoint resolution", "pod", podKey, "error", err)
+		scoped.Log(ctx).V(1).Info("failed to get pod for endpoint resolution", "pod", podKey, "error", err)
 	}
 	if len(sb.Status.PodIPs) > 0 {
 		return sb.Status.PodIPs[0], nil
@@ -2779,7 +2779,7 @@ func (r *RunReconciler) needsTerminalSandboxCleanup(ctx context.Context, run *v1
 		discovery.LabelRunName:      run.Name,
 		discovery.LabelRunNamespace: runNamespace,
 	}); err != nil {
-		log.FromContext(ctx).Error(err, "failed to list cached sandboxes for terminal run; falling back to uncached cleanup", "run", run.Name)
+		scoped.Log(ctx).Error(err, "failed to list cached sandboxes for terminal run; falling back to uncached cleanup", "run", run.Name)
 		return true
 	}
 	for i := range sandboxList.Items {
@@ -2791,7 +2791,7 @@ func (r *RunReconciler) needsTerminalSandboxCleanup(ctx context.Context, run *v1
 }
 
 func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespace, runName string) error {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	if runNamespace == "" {
 		runNamespace = discovery.DefaultControllerNamespace
 	}
@@ -3103,7 +3103,7 @@ func (r *RunReconciler) leaseGCPProject(ctx context.Context, owner pooledResourc
 	lease, parseErr := parsePooledGCPProjectResource(claimed)
 	if parseErr != nil {
 		if releaseErr := r.releasePooledResource(ctx, v1alpha1.ResourceTypeGCPProject, claimed.Spec.ResourceName, owner); releaseErr != nil {
-			log.FromContext(ctx).Error(releaseErr, "failed to release malformed pooled GCP project", "resourceName", claimed.Spec.ResourceName)
+			scoped.Log(ctx).Error(releaseErr, "failed to release malformed pooled GCP project", "resourceName", claimed.Spec.ResourceName)
 		}
 		return gcpProjectLease{}, false, parseErr
 	}
@@ -3176,13 +3176,13 @@ func (r *RunReconciler) resolveGCPProjectNumberWithDeadline(ctx context.Context,
 
 func (r *RunReconciler) cleanupTaskGCPProject(ctx context.Context, runName, taskID, projectID string) {
 	if err := r.deleteTaskGCPProject(ctx, runName, taskID, projectID); err != nil {
-		log.FromContext(ctx).V(1).Info("best-effort gcp project cleanup failed", "run", runName, "task", taskID, "gcpProject", projectID, "error", err)
+		scoped.Log(ctx).V(1).Info("best-effort gcp project cleanup failed", "run", runName, "task", taskID, "gcpProject", projectID, "error", err)
 	}
 }
 
 func (r *RunReconciler) cleanupWarmSandboxGCPProject(ctx context.Context, runName, taskSetName, sandboxName, projectID string) {
 	if err := r.deleteWarmSandboxGCPProject(ctx, runName, taskSetName, sandboxName, projectID); err != nil {
-		log.FromContext(ctx).V(1).Info("best-effort warm sandbox gcp project cleanup failed", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID, "error", err)
+		scoped.Log(ctx).V(1).Info("best-effort warm sandbox gcp project cleanup failed", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID, "error", err)
 	}
 }
 
@@ -3194,7 +3194,7 @@ func (r *RunReconciler) cleanupTaskGKECluster(ctx context.Context, runName, task
 		runName: runName,
 		taskID:  taskID,
 	}); err != nil {
-		log.FromContext(ctx).V(1).Info("best-effort gke cluster lease release failed", "run", runName, "task", taskID, "gkeCluster", clusterResourceName, "error", err)
+		scoped.Log(ctx).V(1).Info("best-effort gke cluster lease release failed", "run", runName, "task", taskID, "gkeCluster", clusterResourceName, "error", err)
 	}
 }
 
@@ -3207,7 +3207,7 @@ func (r *RunReconciler) cleanupWarmSandboxGKECluster(ctx context.Context, runNam
 		taskSetName: taskSetName,
 		sandboxName: sandboxName,
 	}); err != nil {
-		log.FromContext(ctx).V(1).Info("best-effort warm sandbox gke cluster lease release failed", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gkeCluster", clusterResourceName, "error", err)
+		scoped.Log(ctx).V(1).Info("best-effort warm sandbox gke cluster lease release failed", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gkeCluster", clusterResourceName, "error", err)
 	}
 }
 
@@ -3227,11 +3227,11 @@ func (r *RunReconciler) deleteTaskGCPProject(ctx context.Context, runName, taskI
 	}
 	provisioner, err := r.gcpProjectProvisioner(ctx)
 	if err != nil {
-		log.FromContext(ctx).Error(err, "failed to create gcp project provisioner for cleanup", "run", runName, "task", taskID, "gcpProject", projectID)
+		scoped.Log(ctx).Error(err, "failed to create gcp project provisioner for cleanup", "run", runName, "task", taskID, "gcpProject", projectID)
 		return err
 	}
 	if err := provisioner.DeleteProject(ctx, projectID); err != nil {
-		log.FromContext(ctx).Error(err, "failed to delete ephemeral gcp project", "run", runName, "task", taskID, "gcpProject", projectID)
+		scoped.Log(ctx).Error(err, "failed to delete ephemeral gcp project", "run", runName, "task", taskID, "gcpProject", projectID)
 		return err
 	}
 	return nil
@@ -3254,11 +3254,11 @@ func (r *RunReconciler) deleteWarmSandboxGCPProject(ctx context.Context, runName
 	}
 	provisioner, err := r.gcpProjectProvisioner(ctx)
 	if err != nil {
-		log.FromContext(ctx).Error(err, "failed to create gcp project provisioner for warm sandbox cleanup", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID)
+		scoped.Log(ctx).Error(err, "failed to create gcp project provisioner for warm sandbox cleanup", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID)
 		return err
 	}
 	if err := provisioner.DeleteProject(ctx, projectID); err != nil {
-		log.FromContext(ctx).Error(err, "failed to delete ephemeral gcp project for warm sandbox", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID)
+		scoped.Log(ctx).Error(err, "failed to delete ephemeral gcp project for warm sandbox", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID)
 		return err
 	}
 	return nil
@@ -3267,11 +3267,11 @@ func (r *RunReconciler) deleteWarmSandboxGCPProject(ctx context.Context, runName
 func (r *RunReconciler) deleteEphemeralGCPProject(ctx context.Context, runName, ownerLabel, projectID string) error {
 	provisioner, err := r.gcpProjectProvisioner(ctx)
 	if err != nil {
-		log.FromContext(ctx).Error(err, "failed to create gcp project provisioner for cleanup", "run", runName, "owner", ownerLabel, "gcpProject", projectID)
+		scoped.Log(ctx).Error(err, "failed to create gcp project provisioner for cleanup", "run", runName, "owner", ownerLabel, "gcpProject", projectID)
 		return err
 	}
 	if err := provisioner.DeleteProject(ctx, projectID); err != nil {
-		log.FromContext(ctx).Error(err, "failed to delete ephemeral gcp project", "run", runName, "owner", ownerLabel, "gcpProject", projectID)
+		scoped.Log(ctx).Error(err, "failed to delete ephemeral gcp project", "run", runName, "owner", ownerLabel, "gcpProject", projectID)
 		return err
 	}
 	return nil
@@ -3378,7 +3378,7 @@ func (r *RunReconciler) leaseGKECluster(ctx context.Context, owner pooledResourc
 	entry, parseErr := parsePooledGKEClusterResource(claimed)
 	if parseErr != nil {
 		if releaseErr := r.releasePooledResource(ctx, v1alpha1.ResourceTypeGKECluster, claimed.Spec.ResourceName, owner); releaseErr != nil {
-			log.FromContext(ctx).Error(releaseErr, "failed to release malformed gke-cluster PooledResource", "name", claimed.Name)
+			scoped.Log(ctx).Error(releaseErr, "failed to release malformed gke-cluster PooledResource", "name", claimed.Name)
 		}
 		return GKEClusterPoolEntry{}, false, fmt.Errorf("invalid PooledResource %s/%s: %w", claimed.Namespace, claimed.Name, parseErr)
 	}
@@ -3645,7 +3645,7 @@ func (r *RunReconciler) orderSeedPREvalsByAffinity(
 		return evals
 	}
 
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	pullRequestNumber, err := strconv.Atoi(rawPullRequestNumber)
 	if err != nil || pullRequestNumber <= 0 {
 		logger.Info("unable to parse PR number for seed affinity ordering; keeping manifest order", "run", run.Name, "pr", rawPullRequestNumber)
@@ -3730,7 +3730,7 @@ func (r *RunReconciler) initializeTasks(ctx context.Context, spec v1alpha1.RunSp
 }
 
 func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Request, run *v1alpha1.Run) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 
 	// 1. Check execution deadline
 	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
@@ -4560,7 +4560,7 @@ func (r *RunReconciler) executePendingTaskDecisions(
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 	poolScheduler *resourceScheduler,
 ) (bool, map[string]pendingTaskStartOutcome) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	waitingForOldSandbox := false
 
 	for _, decision := range decisions {
@@ -4618,7 +4618,7 @@ func (r *RunReconciler) startPendingTask(
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 	poolScheduler *resourceScheduler,
 ) pendingTaskStartOutcome {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	taskID := task.ID
 	manifestTask := findManifestTask(manifest, taskID)
 	if manifestTask != nil && manifestTask.Agent != nil {
@@ -5188,7 +5188,7 @@ func (r *RunReconciler) observeTaskStartedAt(ctx context.Context, run *v1alpha1.
 }
 
 func (r *RunReconciler) observeTaskPod(ctx context.Context, taskID string, sandbox *sandboxv1beta1.Sandbox) (*corev1.Pod, bool) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	podName := sandbox.Name
 	if name, ok := sandbox.Annotations[sandboxv1beta1.SandboxPodNameAnnotation]; ok && name != "" {
 		podName = name
@@ -5324,7 +5324,7 @@ func (r *RunReconciler) bindAndDecideRunningTask(
 	gracePeriod time.Duration,
 	maxMessageBytes int,
 ) (runningTaskDecision, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	r.cfgMu.RLock()
 	servicePortalOptions := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
@@ -5585,7 +5585,7 @@ func (r *RunReconciler) cleanupDecidedTaskSandboxes(
 	gcpProjectsByTask map[string]string,
 	gkeClustersByTask map[string]string,
 ) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	for _, task := range run.Status.Evals {
 		decision, ok := decisions[task.ID]
 		if !ok || !decision.cleansUpSandbox() {
@@ -5830,7 +5830,7 @@ func computeRunTotalCost(tasks []v1alpha1.EvalStatus) (float64, bool) {
 }
 
 func (r *RunReconciler) cleanupExecutionDeadlineExceeded(ctx context.Context, run *v1alpha1.Run) bulkTeardownResult {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	r.evictCachedManifest(run.Namespace + "/" + run.Name)
 	r.cancelSessionsForRun(ctx, run)
 	teardownStartedAt := r.now()
@@ -5852,7 +5852,7 @@ func (r *RunReconciler) cleanupExecutionDeadlineExceeded(ctx context.Context, ru
 }
 
 func (r *RunReconciler) cancelSessionsForRun(ctx context.Context, run *v1alpha1.Run) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	var sessionList v1alpha1.SessionList
 	if err := r.sessionReader().List(ctx, &sessionList,
 		client.InNamespace(run.Namespace),
@@ -5904,7 +5904,7 @@ func (r *RunReconciler) cleanupExecutedTaskSandboxes(
 	decisions map[string]executionResultDecision,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 ) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	for _, task := range run.Status.Evals {
 		if _, ok := decisions[task.ID]; !ok {
 			continue
@@ -5933,7 +5933,7 @@ type rescuedTaskInfo struct {
 }
 
 func (r *RunReconciler) probeTaskRescue(ctx context.Context, run *v1alpha1.Run, task v1alpha1.EvalStatus) (*rescuedTaskInfo, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	requestedWindow := taskRequestedWindowSize(run.Spec, task)
 	var rescuedLogPath string
 	var rescuedLogHash string
@@ -6152,7 +6152,7 @@ func (r *RunReconciler) handleStepExecutionFailure(
 	if stepError == nil && stepResult != nil && stepResult.ExitCode == 0 {
 		return taskExecutionResult{}, false
 	}
-	logger := log.FromContext(ctx).WithValues("task", taskID, "run", runName)
+	logger := scoped.Log(ctx).WithValues("task", taskID, "run", runName)
 	if timedOut || isStepTimeout(nil, stepError) {
 		message := fmt.Sprintf("step %s failed: sandbox did not report completion", stepName)
 		logger.Error(errors.New(message), fmt.Sprintf("Task step %s timed out", stepName), "task", taskID)
@@ -6220,7 +6220,7 @@ func (r *RunReconciler) handleStepReadFailure(
 	if readError == nil {
 		return taskExecutionResult{}, false
 	}
-	logger := log.FromContext(ctx).WithValues("task", taskID, "run", runName)
+	logger := scoped.Log(ctx).WithValues("task", taskID, "run", runName)
 	if isStepTimeout(readContext, readError) {
 		message := fmt.Sprintf("step read %s failed: sandbox did not report completion", stepName)
 		logger.Error(errors.New(message), fmt.Sprintf("Task step read %s timed out", stepName), "task", taskID)
@@ -6243,7 +6243,7 @@ func (r *RunReconciler) handleStepReadFailure(
 
 func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, taskID string, sb *sandboxv1beta1.Sandbox, pod *corev1.Pod) (res taskExecutionResult) {
 	startTime := r.now()
-	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", taskID, "run", run.Name)
 	effRange := EffectiveSampleRange(run.Spec)
 
 	cohort := v1alpha1.DefaultCohort
@@ -6347,7 +6347,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 	effRange *v1alpha1.SampleRange,
 	startTime time.Time,
 ) taskExecutionResult {
-	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", taskID, "run", run.Name)
 
 	// Step 4: List /out for json log
 	lsCtx, lsCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -6763,7 +6763,7 @@ func (r *RunReconciler) executeSandboxTask(
 	effRange *v1alpha1.SampleRange,
 	startTime time.Time,
 ) (result taskExecutionResult) {
-	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", taskID, "run", run.Name)
 
 	var agentOutcome agentPhaseOutcome
 	var tokensAndCost *taskTokensAndCost
@@ -6975,7 +6975,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	pod *corev1.Pod,
 	maxMessageBytes int,
 ) (*runningTaskDecision, *taskExecutionResult) {
-	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", task.ID, "run", run.Name)
 	effectiveRange := EffectiveSampleRange(run.Spec)
 	cohort := targetTask.Cohort
 	if cohort == "" {
@@ -7433,7 +7433,7 @@ func readSandboxEvalResults(ctx context.Context, sandboxClient sandboxclient.Cli
 }
 
 func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1alpha1.Run, taskID string, sbClient sandboxclient.Client, effRange *v1alpha1.SampleRange, startTime time.Time, effectiveTimeoutSeconds int, effectiveResources *v1alpha1.EvalResources, agentOutcome agentPhaseOutcome, tokensAndCost *taskTokensAndCost) taskExecutionResult {
-	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", taskID, "run", run.Name)
 
 	// Step 2: Read /out/results.json (or Harbor reward fallback) via sandboxd ReadFile
 	readContext, readCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -7763,7 +7763,7 @@ func (r *RunReconciler) newTaskSandboxClient(ctx context.Context, run *v1alpha1.
 }
 
 func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.EvalStatus, targetTask v1alpha1.ManifestEval, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
-	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", task.ID, "run", run.Name)
 	effectiveRange := EffectiveSampleRange(run.Spec)
 	cohort := targetTask.Cohort
 	if cohort == "" {
@@ -7925,7 +7925,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 }
 
 func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.EvalStatus, targetTask v1alpha1.ManifestEval, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
-	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", task.ID, "run", run.Name)
 	effectiveRange := EffectiveSampleRange(run.Spec)
 	cohort := targetTask.Cohort
 	if cohort == "" {
@@ -8099,7 +8099,7 @@ func (r *RunReconciler) pollInspectTaskProgress(
 	sandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
 ) *runningTaskDecision {
-	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", task.ID, "run", run.Name)
 
 	now := r.now()
 	var lastWriteTime time.Time
@@ -8163,7 +8163,7 @@ func (r *RunReconciler) pollInspectTaskProgress(
 }
 
 func (r *RunReconciler) deleteSandboxIfMatching(ctx context.Context, sandboxKey types.NamespacedName, runNamespace, runName string) error {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	var sb sandboxv1beta1.Sandbox
 	if err := r.Get(ctx, sandboxKey, &sb); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -8193,7 +8193,7 @@ func (r *RunReconciler) archiveTerminalRun(ctx context.Context, run *v1alpha1.Ru
 	sinkContext, sinkCancel := context.WithTimeout(ctx, r.artifactSinkTimeout())
 	defer sinkCancel()
 	if _, err := artifacts.StoreRunWithTimeout(sinkContext, sink, run); err != nil {
-		log.FromContext(ctx).Error(err, "failed to persist terminal Run snapshot",
+		scoped.Log(ctx).Error(err, "failed to persist terminal Run snapshot",
 			"run", run.Name,
 			"namespace", run.Namespace,
 			"commit", run.Spec.Repo.Commit,
@@ -8239,7 +8239,7 @@ func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox 
 	r.clearDiscoveryTracker(key)
 	r.evictCachedManifest(run.Namespace + "/" + run.Name)
 	if cleanupErr := r.deleteAllGCPProjectsForRun(ctx, run); cleanupErr != nil {
-		log.FromContext(ctx).Error(cleanupErr, "failed to delete ephemeral gcp projects on run failure", "run", run.Name)
+		scoped.Log(ctx).Error(cleanupErr, "failed to delete ephemeral gcp projects on run failure", "run", run.Name)
 	}
 	boundedMessage := truncateMessage(message, r.maxMessageBytes())
 	err := r.updateRunStatus(ctx, key, func(status *v1alpha1.RunStatus, gen int64) {
@@ -8260,7 +8260,7 @@ func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox 
 
 	if sandbox != nil {
 		if err := r.Delete(ctx, sandbox); err != nil && !apierrors.IsNotFound(err) {
-			logger := log.FromContext(ctx)
+			logger := scoped.Log(ctx)
 			logger.Error(err, "failed to delete sandbox on failure", "sandbox", sandbox.Name)
 		}
 		sandboxKey := types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}
@@ -8654,7 +8654,7 @@ func (r *RunReconciler) CheckDiscoveryDeadlines(ctx context.Context) (int, error
 		return 0, fmt.Errorf("failed to list runs for watchdog: %w", err)
 	}
 
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	failedCount := 0
 
 	for i := range runList.Items {
@@ -8710,10 +8710,10 @@ func (r *RunReconciler) StartDiscoveryWatchdog(ctx context.Context) error {
 			return nil
 		case <-ticker.C:
 			if _, err := r.CheckDiscoveryDeadlines(ctx); err != nil {
-				log.FromContext(ctx).V(1).Info("Watchdog check encountered error", "error", err)
+				scoped.Log(ctx).V(1).Info("Watchdog check encountered error", "error", err)
 			}
 			if _, err := r.ReclaimParkedWarmSandboxes(ctx); err != nil {
-				log.FromContext(ctx).V(1).Info("Parked warm evalSet sandbox reclamation encountered error", "error", err)
+				scoped.Log(ctx).V(1).Info("Parked warm evalSet sandbox reclamation encountered error", "error", err)
 			}
 		}
 	}
