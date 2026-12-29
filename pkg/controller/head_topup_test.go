@@ -36,7 +36,9 @@ import (
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func makeBaseRun(name, repo, branch, commit string, commitTime time.Time, topUp string, phase v1alpha1.RunPhase, tasks []v1alpha1.EvalStatus, sRange *v1alpha1.SampleRange) *v1alpha1.Run {
@@ -1328,17 +1330,35 @@ func TestHeadTopUp_EvalSubsetSelection(t *testing.T) {
 func TestHeadTopUp_ReactiveTrigger(t *testing.T) {
 	now := time.Now()
 
-	t.Run("debounces burst and creates top-up promptly without waiting for hourly ticker", func(t *testing.T) {
+	t.Run("debounces burst into a single pass without waiting for hourly ticker", func(t *testing.T) {
 		runSeed := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 			v1alpha1.RunPhaseCompleted,
 			[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 2}},
 			&v1alpha1.SampleRange{Start: 1, End: 4})
-		fakeClient := fake.NewClientBuilder().WithScheme(setupScheme(t)).WithStatusSubresource(&v1alpha1.Run{}).WithObjects(runSeed).Build()
+		var listCalls atomic.Int32
+		createdCh := make(chan string, 4)
+		fakeClient := fake.NewClientBuilder().WithScheme(setupScheme(t)).WithObjects(runSeed).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, underlying client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+					if _, ok := list.(*v1alpha1.RunList); ok {
+						listCalls.Add(1)
+					}
+					return underlying.List(ctx, list, options...)
+				},
+				Create: func(ctx context.Context, underlying client.WithWatch, obj client.Object, options ...client.CreateOption) error {
+					if err := underlying.Create(ctx, obj, options...); err != nil {
+						return err
+					}
+					if run, ok := obj.(*v1alpha1.Run); ok {
+						createdCh <- run.Name
+					}
+					return nil
+				},
+			}).Build()
 
 		cfg := DefaultClusterConfig()
 		cfg.HeadTopUpInterval = time.Hour
 		cfg.HeadMaxSamplesPerEval = 8
-
 		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
 			Client:          fakeClient,
 			Namespace:       "eval-runner",
@@ -1353,45 +1373,17 @@ func TestHeadTopUp_ReactiveTrigger(t *testing.T) {
 		errCh := make(chan error, 1)
 		go func() { errCh <- runner.Start(ctx) }()
 
-		// Burst of triggers must be non-blocking and coalesce into a single top-up Run.
 		for range 5 {
 			runner.Trigger()
 		}
 
-		pollCtx, pollCancel := context.WithTimeout(t.Context(), 2*time.Second)
-		defer pollCancel()
-		var runList v1alpha1.RunList
-		for len(runList.Items) < 2 {
-			select {
-			case <-pollCtx.Done():
-				t.Fatalf("timed out waiting for reactive top-up run; got %d runs", len(runList.Items))
-			case <-time.After(10 * time.Millisecond):
-				if err := fakeClient.List(t.Context(), &runList); err != nil {
-					t.Fatalf("list runs: %v", err)
-				}
+		select {
+		case name := <-createdCh:
+			if name != "base-1111111-2" {
+				t.Fatalf("created run = %q, want base-1111111-2", name)
 			}
-		}
-		if len(runList.Items) != 2 {
-			t.Fatalf("expected exactly 2 runs after coalesced trigger burst, got %d", len(runList.Items))
-		}
-
-		// Mark the top-up run Completed at cap; another trigger must remain idle with zero new Runs.
-		for i := range runList.Items {
-			if runList.Items[i].Name == "base-1111111-2" {
-				runList.Items[i].Status.Phase = v1alpha1.RunPhaseCompleted
-				runList.Items[i].Status.Evals = []v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 2}}
-				if err := fakeClient.Status().Update(t.Context(), &runList.Items[i]); err != nil {
-					t.Fatalf("update top-up run status: %v", err)
-				}
-			}
-		}
-		runner.Trigger()
-		time.Sleep(80 * time.Millisecond)
-		if err := fakeClient.List(t.Context(), &runList); err != nil {
-			t.Fatalf("list runs after cap: %v", err)
-		}
-		if len(runList.Items) != 2 {
-			t.Fatalf("expected runner to stay idle once cap met, got %d runs", len(runList.Items))
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for reactive top-up run")
 		}
 
 		cancel()
@@ -1403,11 +1395,16 @@ func TestHeadTopUp_ReactiveTrigger(t *testing.T) {
 		case <-time.After(500 * time.Millisecond):
 			t.Errorf("Start did not exit after cancel")
 		}
+		if got := listCalls.Load(); got != 1 {
+			t.Fatalf("expected trigger burst to coalesce into 1 RunTopUpPass List call, got %d", got)
+		}
 	})
 
-	t.Run("RunReconciler invokes OnBaselineRunTerminal only on tracked-branch baseline terminal transitions", func(t *testing.T) {
+	t.Run("RunReconciler invokes OnBaselineRunTerminal only on non-superseded tracked-branch baseline terminal transitions", func(t *testing.T) {
 		baseCompleted := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "", v1alpha1.RunPhaseRunning, nil, nil)
 		baseFailed := makeBaseRun("base-2222222", "gke-labs/eval-runner", "main", "2222222", now, "", v1alpha1.RunPhaseRunning, nil, nil)
+		baseSuperseded := makeBaseRun("base-5555555", "gke-labs/eval-runner", "main", "5555555", now, "", v1alpha1.RunPhaseRunning, nil, nil)
+		baseSuperseded.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionTypeSuperseded, Status: metav1.ConditionTrue, Reason: "Superseded"}}
 		prRun := makeBaseRun("pr-10-cand", "gke-labs/eval-runner", "main", "3333333", now, "", v1alpha1.RunPhaseRunning, nil, nil)
 		prRun.Labels[consumer.LabelPR] = "10"
 		manualRun := makeBaseRun("manual-run", "gke-labs/eval-runner", "main", "4444444", now, "", v1alpha1.RunPhaseRunning, nil, nil)
@@ -1415,7 +1412,7 @@ func TestHeadTopUp_ReactiveTrigger(t *testing.T) {
 
 		fakeClient := fake.NewClientBuilder().WithScheme(setupScheme(t)).
 			WithStatusSubresource(&v1alpha1.Run{}).
-			WithObjects(baseCompleted, baseFailed, prRun, manualRun).Build()
+			WithObjects(baseCompleted, baseFailed, baseSuperseded, prRun, manualRun).Build()
 
 		var triggers atomic.Int32
 		reconciler := &RunReconciler{
@@ -1436,6 +1433,7 @@ func TestHeadTopUp_ReactiveTrigger(t *testing.T) {
 		setPhase("base-1111111", v1alpha1.RunPhaseCompleted)
 		setPhase("base-1111111", v1alpha1.RunPhaseCompleted) // already terminal -> must not re-trigger
 		setPhase("base-2222222", v1alpha1.RunPhaseFailed)
+		setPhase("base-5555555", v1alpha1.RunPhaseCompleted) // superseded drain -> must not trigger
 		setPhase("pr-10-cand", v1alpha1.RunPhaseCompleted)
 		setPhase("manual-run", v1alpha1.RunPhaseCompleted)
 

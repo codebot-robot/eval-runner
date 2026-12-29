@@ -8233,7 +8233,7 @@ func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.Namespace
 	}
 	if !wasTerminal && isTerminalRunPhase(updated.Status.Phase) {
 		r.archiveTerminalRun(ctx, &updated)
-		if r.OnBaselineRunTerminal != nil && isTrackedBranchBaselineRun(&updated) {
+		if r.OnBaselineRunTerminal != nil && isTrackedBranchBaselineRun(&updated) && !isRunSuperseded(&updated) {
 			r.OnBaselineRunTerminal()
 		}
 	}

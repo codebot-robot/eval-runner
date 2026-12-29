@@ -114,51 +114,54 @@ func (r *HeadTopUpRunner) UpdateConfig(cfg ClusterConfig) {
 	}
 }
 
+func (r *HeadTopUpRunner) headTopUpInterval() time.Duration {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.cfg.HeadTopUpInterval
+}
+
+func stopTimer(timer **time.Timer, ch *<-chan time.Time) {
+	if *timer != nil {
+		(*timer).Stop()
+		*timer, *ch = nil, nil
+	}
+}
+
+func resetTicker(ticker **time.Ticker, ch *<-chan time.Time, interval time.Duration) {
+	if *ticker != nil {
+		(*ticker).Stop()
+		*ticker, *ch = nil, nil
+	}
+	if interval > 0 {
+		*ticker = time.NewTicker(interval)
+		*ch = (*ticker).C
+	}
+}
+
 // Start implements manager.Runnable.
 func (r *HeadTopUpRunner) Start(ctx context.Context) error {
 	var ticker *time.Ticker
-	var tickerCh <-chan time.Time
-	var debounceTimer *time.Timer
-	var debounceCh <-chan time.Time
-
-	stopDebounce := func() {
-		if debounceTimer != nil {
-			if !debounceTimer.Stop() {
-				select {
-				case <-debounceTimer.C:
-				default:
-				}
-			}
-			debounceTimer = nil
-			debounceCh = nil
-		}
-	}
-
+	var tickerCh, initialCh, debounceCh <-chan time.Time
+	var initialTimer, debounceTimer *time.Timer
 	defer func() {
-		stopDebounce()
-		if ticker != nil {
-			ticker.Stop()
-		}
+		stopTimer(&debounceTimer, &debounceCh)
+		stopTimer(&initialTimer, &initialCh)
+		resetTicker(&ticker, &tickerCh, 0)
 	}()
 
-	r.mu.RLock()
-	interval := r.cfg.HeadTopUpInterval
-	r.mu.RUnlock()
-
-	var initialTimer *time.Timer
-	var initialCh <-chan time.Time
-	if interval > 0 {
+	if r.headTopUpInterval() > 0 {
 		delay := r.initialDelay
 		if delay <= 0 {
-			delay = 1 * time.Minute
+			delay = time.Minute
 		}
 		initialTimer = time.NewTimer(delay)
 		initialCh = initialTimer.C
-		defer func() {
-			if initialTimer != nil {
-				initialTimer.Stop()
-			}
-		}()
+	}
+	runPass := func() {
+		stopTimer(&debounceTimer, &debounceCh)
+		if _, err := r.RunTopUpPass(ctx); err != nil {
+			r.logger.V(1).Info("head top-up check encountered error", "error", err)
+		}
 	}
 
 	for {
@@ -166,62 +169,30 @@ func (r *HeadTopUpRunner) Start(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-r.rearmCh:
-			r.mu.RLock()
-			newInterval := r.cfg.HeadTopUpInterval
-			r.mu.RUnlock()
-
-			if ticker != nil {
-				ticker.Stop()
-				ticker = nil
-				tickerCh = nil
-			}
-			if initialTimer != nil {
-				initialTimer.Stop()
-				initialTimer = nil
-				initialCh = nil
-			}
-			if newInterval > 0 {
-				ticker = time.NewTicker(newInterval)
-				tickerCh = ticker.C
-			} else {
-				stopDebounce()
+			stopTimer(&initialTimer, &initialCh)
+			interval := r.headTopUpInterval()
+			resetTicker(&ticker, &tickerCh, interval)
+			if interval <= 0 {
+				stopTimer(&debounceTimer, &debounceCh)
 			}
 		case <-initialCh:
-			initialCh = nil
-			stopDebounce()
-			if _, err := r.RunTopUpPass(ctx); err != nil {
-				r.logger.V(1).Info("head top-up check encountered error", "error", err)
-			}
-			r.mu.RLock()
-			currInterval := r.cfg.HeadTopUpInterval
-			r.mu.RUnlock()
-			if currInterval > 0 && ticker == nil {
-				ticker = time.NewTicker(currInterval)
-				tickerCh = ticker.C
+			initialTimer, initialCh = nil, nil
+			runPass()
+			if ticker == nil {
+				resetTicker(&ticker, &tickerCh, r.headTopUpInterval())
 			}
 		case <-tickerCh:
-			stopDebounce()
-			if _, err := r.RunTopUpPass(ctx); err != nil {
-				r.logger.V(1).Info("head top-up check encountered error", "error", err)
-			}
+			runPass()
 		case <-r.triggerCh:
-			r.mu.RLock()
-			enabled := r.cfg.HeadTopUpInterval > 0
-			r.mu.RUnlock()
-			if !enabled {
-				stopDebounce()
-				continue
-			}
-			if debounceTimer == nil {
+			if r.headTopUpInterval() <= 0 {
+				stopTimer(&debounceTimer, &debounceCh)
+			} else if debounceTimer == nil {
 				debounceTimer = time.NewTimer(r.triggerDebounce)
 				debounceCh = debounceTimer.C
 			}
 		case <-debounceCh:
-			debounceTimer = nil
-			debounceCh = nil
-			if _, err := r.RunTopUpPass(ctx); err != nil {
-				r.logger.V(1).Info("head top-up check encountered error", "error", err)
-			}
+			debounceTimer, debounceCh = nil, nil
+			runPass()
 		}
 	}
 }
@@ -368,11 +339,19 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 
 		// Stop Condition B: exclude evals at or above headMaxSamplesPerEval; stop only
 		// when every eligible eval at this commit has reached the cap.
-		cappedEvals := cappedEvalsForPool(pool, cfg.HeadMaxSamplesPerEval)
-		selectedTasks, evalSubset, allCapped := r.resolveTopUpSelection(
-			ctx, cfg, target, model, nextIndex, nextRunName, headCommit,
-			allRuns, matchedRuns, sortedCommitRuns, seedRun, cappedEvals,
-		)
+		selectedTasks, evalSubset, allCapped := r.resolveTopUpSelection(ctx, topUpSelectionInput{
+			cfg:         cfg,
+			target:      target,
+			model:       model,
+			round:       nextIndex,
+			nextRunName: nextRunName,
+			headCommit:  headCommit,
+			allRuns:     allRuns,
+			matchedRuns: matchedRuns,
+			commitRuns:  sortedCommitRuns,
+			seedRun:     seedRun,
+			cappedEvals: cappedEvalsForPool(pool, cfg.HeadMaxSamplesPerEval),
+		})
 		if allCapped {
 			r.logger.V(1).Info("skipping head top-up: all eligible evals reached sample cap",
 				"commit", headCommit, "branch", target.branch, "cap", cfg.HeadMaxSamplesPerEval)
@@ -468,6 +447,20 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 // evalSubset or headTopUpMaxEvals is configured.
 const defaultAutoTopUpMinSuiteSize = 12
 
+type topUpSelectionInput struct {
+	cfg         ClusterConfig
+	target      repoBranchTarget
+	model       string
+	round       int
+	nextRunName string
+	headCommit  string
+	allRuns     []*v1alpha1.Run
+	matchedRuns []*v1alpha1.Run
+	commitRuns  []*v1alpha1.Run
+	seedRun     *v1alpha1.Run
+	cappedEvals map[string]bool
+}
+
 func cappedEvalsForPool(pool *pooling.CommitObservationPool, maxSamplesPerEval int) map[string]bool {
 	if pool == nil || maxSamplesPerEval <= 0 {
 		return nil
@@ -488,8 +481,8 @@ func filterManifestEvals(manifest *v1alpha1.Manifest, allowed []string, capped m
 	if manifest == nil || (len(allowed) == 0 && len(capped) == 0) {
 		return
 	}
-	drop := func(task v1alpha1.ManifestEval) bool {
-		return capped[task.ID] || (len(allowed) > 0 && !slices.Contains(allowed, task.ID))
+	drop := func(eval v1alpha1.ManifestEval) bool {
+		return capped[eval.ID] || (len(allowed) > 0 && !slices.Contains(allowed, eval.ID))
 	}
 	manifest.Evals = slices.DeleteFunc(manifest.Evals, drop)
 	for i := range manifest.EvalSets {
@@ -526,73 +519,69 @@ func collectUncappedEvalIDs(manifest *v1alpha1.Manifest, commitRuns []*v1alpha1.
 	return ids
 }
 
-func (r *HeadTopUpRunner) resolveTopUpSelection(
-	ctx context.Context,
-	cfg ClusterConfig,
-	target repoBranchTarget,
-	model string,
-	round int,
-	nextRunName, headCommit string,
-	allRuns, matchedRuns, commitRuns []*v1alpha1.Run,
-	seedRun *v1alpha1.Run,
-	cappedEvals map[string]bool,
-) ([]string, *v1alpha1.EvalSubsetSpec, bool) {
-	if len(seedRun.Spec.Evals) > 0 {
-		eligible := slices.DeleteFunc(slices.Clone(seedRun.Spec.Evals), func(id string) bool { return cappedEvals[id] })
+func (r *HeadTopUpRunner) resolveTopUpSelection(ctx context.Context, input topUpSelectionInput) ([]string, *v1alpha1.EvalSubsetSpec, bool) {
+	if len(input.seedRun.Spec.Evals) > 0 {
+		eligible := slices.DeleteFunc(slices.Clone(input.seedRun.Spec.Evals), func(id string) bool { return input.cappedEvals[id] })
 		if len(eligible) == 0 {
 			return nil, nil, true
 		}
-		if cfg.HeadTopUpTimeBudget > 0 {
-			return r.selectTasksForTopUp(ctx, cfg, target, model, round, matchedRuns, commitRuns, eligible, cappedEvals), nil, false
+		if input.cfg.HeadTopUpTimeBudget > 0 {
+			return r.selectEvalsForTimeBudget(ctx, input, nil, eligible), nil, false
 		}
 		return eligible, nil, false
 	}
 
 	var evalSubset *v1alpha1.EvalSubsetSpec
-	var history *pooling.HistoryEstimate
+	var cachedHistory *pooling.HistoryEstimate
 	loadHistory := func() *pooling.HistoryEstimate {
-		if history == nil {
-			history = estimateTopUpHistory(allRuns, target, seedRun, model)
+		if cachedHistory == nil {
+			cachedHistory = estimateTopUpHistory(input.allRuns, input.target, input.seedRun, input.model)
 		}
-		return history
+		return cachedHistory
 	}
 
 	useTimeBudget := false
 	switch {
-	case target.repoConfig != nil && target.repoConfig.EvalSubset != nil &&
-		target.repoConfig.EvalSubset.MaxEvals != nil && *target.repoConfig.EvalSubset.MaxEvals > 0:
-		evalSubset = target.repoConfig.EvalSubset.DeepCopy()
-	case cfg.HeadTopUpTimeBudget > 0:
+	case input.target.repoConfig != nil && input.target.repoConfig.EvalSubset != nil &&
+		input.target.repoConfig.EvalSubset.MaxEvals != nil && *input.target.repoConfig.EvalSubset.MaxEvals > 0:
+		evalSubset = input.target.repoConfig.EvalSubset.DeepCopy()
+	case input.cfg.HeadTopUpTimeBudget > 0:
 		useTimeBudget = true
-	case cfg.HeadTopUpMaxEvals > 0:
-		if h := loadHistory(); h != nil && h.RunCount > 0 {
-			maxEvals := cfg.HeadTopUpMaxEvals
+	case input.cfg.HeadTopUpMaxEvals > 0:
+		if history := loadHistory(); history != nil && history.RunCount > 0 {
+			maxEvals := input.cfg.HeadTopUpMaxEvals
 			evalSubset = &v1alpha1.EvalSubsetSpec{MaxEvals: &maxEvals}
 		}
-	case seedRun.Spec.EvalSubset != nil:
-		evalSubset = seedRun.Spec.EvalSubset.DeepCopy()
+	case input.seedRun.Spec.EvalSubset != nil:
+		evalSubset = input.seedRun.Spec.EvalSubset.DeepCopy()
 	default:
 		evalSubset = focusedEvalSubsetFromHistory(loadHistory())
 	}
 
-	if len(cappedEvals) == 0 {
-		if useTimeBudget {
-			return r.selectTasksForTopUp(ctx, cfg, target, model, round, matchedRuns, commitRuns, nil, nil), nil, false
-		}
-		return nil, evalSubset, false
+	if len(input.cappedEvals) > 0 {
+		return r.selectUncappedEvals(ctx, input, evalSubset, useTimeBudget, loadHistory)
 	}
+	if useTimeBudget {
+		return r.selectEvalsForTimeBudget(ctx, input, nil, nil), nil, false
+	}
+	return nil, evalSubset, false
+}
 
-	manifest := r.loadManifestForRuns(ctx, commitRuns)
-	filterManifestEvals(manifest, nil, cappedEvals)
-	uncapped := collectUncappedEvalIDs(manifest, commitRuns, cappedEvals)
+func (r *HeadTopUpRunner) selectUncappedEvals(
+	ctx context.Context,
+	input topUpSelectionInput,
+	evalSubset *v1alpha1.EvalSubsetSpec,
+	useTimeBudget bool,
+	loadHistory func() *pooling.HistoryEstimate,
+) ([]string, *v1alpha1.EvalSubsetSpec, bool) {
+	manifest := r.loadManifestForRuns(ctx, input.commitRuns)
+	filterManifestEvals(manifest, nil, input.cappedEvals)
+	uncapped := collectUncappedEvalIDs(manifest, input.commitRuns, input.cappedEvals)
 	if len(uncapped) == 0 {
 		return nil, nil, true
 	}
 	if useTimeBudget {
-		if selected := r.selectTasksFromManifest(cfg, target, model, round, matchedRuns, manifest); len(selected) > 0 {
-			return selected, nil, false
-		}
-		return uncapped, nil, false
+		return r.selectEvalsForTimeBudget(ctx, input, manifest, uncapped), nil, false
 	}
 	if evalSubset != nil && evalSubset.MaxEvals != nil && *evalSubset.MaxEvals > 0 && *evalSubset.MaxEvals < len(uncapped) {
 		subsetManifest := manifest
@@ -602,9 +591,9 @@ func (r *HeadTopUpRunner) resolveTopUpSelection(
 				subsetManifest.Evals[i] = v1alpha1.ManifestEval{ID: id}
 			}
 		}
-		opts := stratifiedSelectionOptionsFromSpec(evalSubset, r.namespace, nextRunName, headCommit)
-		if sel := pooling.SelectStratifiedEvals(subsetManifest, loadHistory(), opts); len(sel.Evals) > 0 {
-			return sel.Evals, nil, false
+		options := stratifiedSelectionOptionsFromSpec(evalSubset, r.namespace, input.nextRunName, input.headCommit)
+		if selection := pooling.SelectStratifiedEvals(subsetManifest, loadHistory(), options); len(selection.Evals) > 0 {
+			return selection.Evals, nil, false
 		}
 	}
 	return uncapped, nil, false
@@ -671,39 +660,34 @@ func focusedEvalSubsetFromHistory(history *pooling.HistoryEstimate) *v1alpha1.Ev
 	return &v1alpha1.EvalSubsetSpec{MaxEvals: &maxEvals}
 }
 
-func (r *HeadTopUpRunner) selectTasksForTopUp(ctx context.Context, cfg ClusterConfig, target repoBranchTarget, model string, round int, historyRuns, commitRuns []*v1alpha1.Run, allowedEvals []string, cappedEvals map[string]bool) []string {
-	if (cfg.HeadTopUpTimeBudget <= 0 && cfg.HeadTopUpMaxEvals <= 0) || r.artifactSink == nil {
-		return allowedEvals
+func (r *HeadTopUpRunner) selectEvalsForTimeBudget(ctx context.Context, input topUpSelectionInput, manifest *v1alpha1.Manifest, fallbackEvals []string) []string {
+	if input.cfg.HeadTopUpTimeBudget <= 0 && input.cfg.HeadTopUpMaxEvals <= 0 {
+		return fallbackEvals
 	}
-	manifest := r.loadManifestForRuns(ctx, commitRuns)
 	if manifest == nil {
-		return allowedEvals
-	}
-	filterManifestEvals(manifest, allowedEvals, cappedEvals)
-	if selected := r.selectTasksFromManifest(cfg, target, model, round, historyRuns, manifest); len(selected) > 0 {
-		return selected
-	}
-	return allowedEvals
-}
-
-func (r *HeadTopUpRunner) selectTasksFromManifest(cfg ClusterConfig, target repoBranchTarget, model string, round int, historyRuns []*v1alpha1.Run, manifest *v1alpha1.Manifest) []string {
-	if manifest == nil || (cfg.HeadTopUpTimeBudget <= 0 && cfg.HeadTopUpMaxEvals <= 0) {
-		return nil
+		manifest = r.loadManifestForRuns(ctx, input.commitRuns)
+		if manifest == nil {
+			return fallbackEvals
+		}
+		filterManifestEvals(manifest, fallbackEvals, input.cappedEvals)
 	}
 	var repository forge.RepoRef
-	if target.repoConfig != nil {
-		repository = target.repoConfig.Ref
+	if input.target.repoConfig != nil {
+		repository = input.target.repoConfig.Ref
 	}
-	history := pooling.EstimateHistory(historyRuns, pooling.HistoryEstimateOptions{
+	history := pooling.EstimateHistory(input.matchedRuns, pooling.HistoryEstimateOptions{
 		Repository: repository,
-		Branch:     target.branch,
-		Model:      model,
+		Branch:     input.target.branch,
+		Model:      input.model,
 	})
-	return pooling.SelectEvals(manifest, history, pooling.EvalSelectionOptions{
-		TimeBudget: cfg.HeadTopUpTimeBudget,
-		MaxEvals:   cfg.HeadTopUpMaxEvals,
-		Round:      round,
-	}).Evals
+	if selected := pooling.SelectEvals(manifest, history, pooling.EvalSelectionOptions{
+		TimeBudget: input.cfg.HeadTopUpTimeBudget,
+		MaxEvals:   input.cfg.HeadTopUpMaxEvals,
+		Round:      input.round,
+	}).Evals; len(selected) > 0 {
+		return selected
+	}
+	return fallbackEvals
 }
 
 func (r *HeadTopUpRunner) loadManifestForRuns(ctx context.Context, runs []*v1alpha1.Run) *v1alpha1.Manifest {
