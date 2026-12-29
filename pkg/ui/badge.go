@@ -25,8 +25,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/stats"
-	"k8s.io/klog/v2"
 )
 
 const (
@@ -258,15 +258,16 @@ func writeCachedResponse(w http.ResponseWriter, r *http.Request, statusCode int,
 	}
 	w.WriteHeader(statusCode)
 	if _, err := w.Write(body); err != nil {
-		klog.Warningf("failed to write cached response: %v", err)
+		scoped.Log(r.Context()).Error(err, "failed to write cached response")
 	}
 }
 
-func (s *Server) writeBadgeError(w http.ResponseWriter, logMsg string, err error) {
+func (s *Server) writeBadgeError(w http.ResponseWriter, r *http.Request, logMsg string, err error) {
+	logger := scoped.Log(r.Context())
 	if err != nil {
-		klog.Warningf("%s: %v", logMsg, err)
+		logger.Error(err, logMsg)
 	} else {
-		klog.Warning(logMsg)
+		logger.Info(logMsg)
 	}
 	body := RenderBadgeSVG(BadgeData{
 		Label:    defaultBadgeLabel,
@@ -279,30 +280,32 @@ func (s *Server) writeBadgeError(w http.ResponseWriter, logMsg string, err error
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.WriteHeader(http.StatusInternalServerError)
 	if _, wErr := w.Write(body); wErr != nil {
-		klog.Warningf("failed to write badge error: %v", wErr)
+		logger.Error(wErr, "failed to write badge error")
 	}
 }
 
-func (s *Server) writeSparklineError(w http.ResponseWriter, wPx, hPx int, logMsg string, err error) {
+func (s *Server) writeSparklineError(w http.ResponseWriter, r *http.Request, wPx, hPx int, logMsg string, err error) {
+	logger := scoped.Log(r.Context())
 	if err != nil {
-		klog.Warningf("%s: %v", logMsg, err)
+		logger.Error(err, logMsg)
 	} else {
-		klog.Warning(logMsg)
+		logger.Info(logMsg)
 	}
 	body := RenderStandaloneSparklineSVG(SparklineSVG{ViewBox: fmt.Sprintf("0 0 %d %d", wPx, hPx)}, wPx, hPx, "error")
 	w.Header().Set("Content-Type", "image/svg+xml")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.WriteHeader(http.StatusInternalServerError)
 	if _, wErr := w.Write(body); wErr != nil {
-		klog.Warningf("failed to write sparkline error: %v", wErr)
+		logger.Error(wErr, "failed to write sparkline error")
 	}
 }
 
-func (s *Server) writeBadgeJSONError(w http.ResponseWriter, logMsg string, err error) {
+func (s *Server) writeBadgeJSONError(w http.ResponseWriter, r *http.Request, logMsg string, err error) {
+	logger := scoped.Log(r.Context())
 	if err != nil {
-		klog.Warningf("%s: %v", logMsg, err)
+		logger.Error(err, logMsg)
 	} else {
-		klog.Warning(logMsg)
+		logger.Info(logMsg)
 	}
 	resp := ShieldsEndpointResponse{
 		SchemaVersion: 1,
@@ -318,7 +321,7 @@ func (s *Server) writeBadgeJSONError(w http.ResponseWriter, logMsg string, err e
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.WriteHeader(http.StatusInternalServerError)
 	if _, wErr := w.Write(body); wErr != nil {
-		klog.Warningf("failed to write badge json error: %v", wErr)
+		logger.Error(wErr, "failed to write badge json error")
 	}
 }
 
@@ -451,13 +454,13 @@ func (s *Server) handleRepoBadgeSVG(w http.ResponseWriter, r *http.Request) {
 
 	ns, err := s.namespaceFor(r)
 	if err != nil {
-		s.writeBadgeError(w, "invalid namespace query param", err)
+		s.writeBadgeError(w, r, "invalid namespace query param", err)
 		return
 	}
 
 	data, _, _, status, err := s.resolveRepoBadgeData(r.Context(), r, ref, ns)
 	if err != nil {
-		s.writeBadgeError(w, "failed to collect badge data", err)
+		s.writeBadgeError(w, r, "failed to collect badge data", err)
 		return
 	}
 
@@ -478,13 +481,13 @@ func (s *Server) handleRepoSparklineSVG(w http.ResponseWriter, r *http.Request) 
 
 	ns, err := s.namespaceFor(r)
 	if err != nil {
-		s.writeSparklineError(w, wPx, hPx, "invalid namespace query param", err)
+		s.writeSparklineError(w, r, wPx, hPx, "invalid namespace query param", err)
 		return
 	}
 
 	data, _, sparkItems, status, err := s.resolveRepoBadgeData(r.Context(), r, ref, ns)
 	if err != nil {
-		s.writeSparklineError(w, wPx, hPx, "failed to collect sparkline data", err)
+		s.writeSparklineError(w, r, wPx, hPx, "failed to collect sparkline data", err)
 		return
 	}
 
@@ -514,7 +517,7 @@ func (s *Server) handleRepoBadgeJSON(w http.ResponseWriter, r *http.Request) {
 		}
 		body, err := json.Marshal(resp)
 		if err != nil {
-			s.writeBadgeJSONError(w, "failed to marshal badge json", err)
+			s.writeBadgeJSONError(w, r, "failed to marshal badge json", err)
 			return
 		}
 		writeCachedResponse(w, r, http.StatusNotFound, "application/json; charset=utf-8", body)
@@ -523,13 +526,13 @@ func (s *Server) handleRepoBadgeJSON(w http.ResponseWriter, r *http.Request) {
 
 	ns, err := s.namespaceFor(r)
 	if err != nil {
-		s.writeBadgeJSONError(w, "invalid namespace query param", err)
+		s.writeBadgeJSONError(w, r, "invalid namespace query param", err)
 		return
 	}
 
 	data, _, _, status, err := s.resolveRepoBadgeData(r.Context(), r, ref, ns)
 	if err != nil {
-		s.writeBadgeJSONError(w, "failed to collect badge data", err)
+		s.writeBadgeJSONError(w, r, "failed to collect badge data", err)
 		return
 	}
 
@@ -541,7 +544,7 @@ func (s *Server) handleRepoBadgeJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := json.Marshal(resp)
 	if err != nil {
-		s.writeBadgeJSONError(w, "failed to marshal badge json", err)
+		s.writeBadgeJSONError(w, r, "failed to marshal badge json", err)
 		return
 	}
 	writeCachedResponse(w, r, status, "application/json; charset=utf-8", body)

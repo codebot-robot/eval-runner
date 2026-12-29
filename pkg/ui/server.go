@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"mime"
 	"net/http"
@@ -38,6 +37,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/sessionserver"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -308,7 +308,7 @@ func (s *Server) handleRepoEstimatesJSON(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	if _, err := w.Write(body); err != nil {
-		log.Printf("failed to write estimates json: %v", err)
+		scoped.Log(r.Context()).Error(err, "failed to write estimates json")
 	}
 }
 
@@ -367,10 +367,11 @@ func (s *Server) handleLivez(w http.ResponseWriter, r *http.Request) {
 // httpError writes a fixed public message and logs the detail, which must never reach the body.
 func httpError(w http.ResponseWriter, status int, public string, detail string, err error) {
 	if err != nil {
+		logger := scoped.Log(context.Background())
 		if detail != "" {
-			log.Printf("%s: %v", detail, err)
+			logger.Error(err, detail)
 		} else {
-			log.Printf("%v", err)
+			logger.Error(err, "request error")
 		}
 	}
 	http.Error(w, public, status)
@@ -410,7 +411,7 @@ func (s *Server) collectRepoIndexRunRefs(ctx context.Context, namespace string, 
 				return refs, nil
 			}
 		} else {
-			log.Printf("warning: failed to query run stats for namespace %q, falling back to Run list: %v", namespace, statsErr)
+			scoped.Log(ctx).Error(statsErr, "failed to query run stats, falling back to Run list", "namespace", namespace)
 		}
 	}
 
@@ -805,7 +806,7 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 	if s.hasRunStats() {
 		statsResponse, statsErr := s.queryRunStats(ctx, sessionserver.RunStatsFilter{Namespace: ns})
 		if statsErr != nil {
-			log.Printf("warning: failed to query run stats for %s in namespace %q, falling back to Run list: %v", ref.String(), ns, statsErr)
+			scoped.Log(ctx).Error(statsErr, "failed to query run stats, falling back to Run list", "repo", ref.String(), "namespace", ns)
 		} else if repoHasNoBaselineRuns(statsResponse.Runs, ref) {
 			view = buildEmptyRepoOverviewView(ref, ns, linkNS, params)
 			useEmptyFastPath = true
@@ -827,7 +828,7 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 
 	switch suffix {
 	case ".json":
-		writeDetailJSON(w, view)
+		writeDetailJSON(w, r, view)
 		return
 	case ".md":
 		markdown := RenderRepoOverviewMarkdown(view, params.url(ref.Path()))
@@ -835,7 +836,7 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		if _, err := io.WriteString(w, markdown); err != nil {
-			log.Printf("failed to write repo overview markdown for %s/%s: %v", ns, ref.String(), err)
+			scoped.Log(ctx).Error(err, "failed to write repo overview markdown", "namespace", ns, "repo", ref.String())
 		}
 		return
 	}
@@ -898,12 +899,12 @@ func (s *Server) handleRepoSideBySideCompare(w http.ResponseWriter, r *http.Requ
 
 	switch {
 	case strings.HasSuffix(r.URL.Path, ".json"):
-		writeDetailJSON(w, jsonView)
+		writeDetailJSON(w, r, jsonView)
 	case strings.HasSuffix(r.URL.Path, ".md"):
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if _, err := io.WriteString(w, markdown); err != nil {
-			log.Printf("failed to write side-by-side comparison markdown: %v", err)
+			scoped.Log(r.Context()).Error(err, "failed to write side-by-side comparison markdown")
 		}
 	default:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -1244,7 +1245,7 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 
 	var compList v1alpha1.ComparisonList
 	if err := s.readerFor(ns).List(ctx, &compList, client.InNamespace(ns)); err != nil {
-		log.Printf("failed to list comparisons in namespace %s for repo run filtering: %v", ns, err)
+		scoped.Log(ctx).Error(err, "failed to list comparisons for repo run filtering", "namespace", ns)
 	}
 
 	var filtered []v1alpha1.Run
@@ -1458,7 +1459,7 @@ func (s *Server) handleRepoRunDetail(w http.ResponseWriter, r *http.Request) {
 	if !runBelongs {
 		var compList v1alpha1.ComparisonList
 		if err := s.readerFor(ns).List(ctx, &compList, client.InNamespace(ns)); err != nil {
-			log.Printf("failed to list comparisons in namespace %s for run repo fallback: %v", ns, err)
+			scoped.Log(ctx).Error(err, "failed to list comparisons for run repo fallback", "namespace", ns)
 		}
 		runBelongs = runBelongsToRepo(&run, ref, compList.Items...)
 	}
@@ -1478,7 +1479,7 @@ func (s *Server) serveRunDetail(w http.ResponseWriter, r *http.Request, run *v1a
 	selectedEvalSet := parseEvalSetFilter(r)
 	view, _ := s.buildRunDetailView(r.Context(), run, ns, ref, selectedEvalSet)
 	if wantJSON {
-		writeDetailJSON(w, view)
+		writeDetailJSON(w, r, view)
 		return
 	}
 	htmlURL := withQueryParam(runLink(ref, run.Name, view.LinkNamespace, ns), "evalSet", selectedEvalSet)
@@ -1486,7 +1487,7 @@ func (s *Server) serveRunDetail(w http.ResponseWriter, r *http.Request, run *v1a
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.WriteString(w, RenderRunDetailMarkdown(view, htmlURL)); err != nil {
-		log.Printf("failed to write run markdown for %s/%s: %v", ns, run.Name, err)
+		scoped.Log(r.Context()).Error(err, "failed to write run markdown", "namespace", ns, "run", run.Name)
 	}
 }
 
@@ -1829,7 +1830,7 @@ func (s *Server) populateRunEvalTrends(ctx context.Context, run *v1alpha1.Run, n
 	}
 	var runList v1alpha1.RunList
 	if err := s.readerFor(namespace).List(ctx, &runList, client.InNamespace(namespace)); err != nil {
-		log.Printf("failed to list runs in namespace %s for eval trends: %v", namespace, err)
+		scoped.Log(ctx).Error(err, "failed to list runs for eval trends", "namespace", namespace)
 		return
 	}
 	priorEvalResults := previousEvalResults(run, runList.Items, repoRef)
@@ -2143,7 +2144,7 @@ func comparisonsKindLinkForRepo(ref RepoRef, linkNS string, query url.Values, ki
 func (s *Server) runsByName(ctx context.Context, ns string) map[string]*v1alpha1.Run {
 	var runList v1alpha1.RunList
 	if err := s.readerFor(ns).List(ctx, &runList, client.InNamespace(ns)); err != nil {
-		log.Printf("failed to list runs in namespace %s for the comparisons page: %v", ns, err)
+		scoped.Log(ctx).Error(err, "failed to list runs for the comparisons page", "namespace", ns)
 		return nil
 	}
 	runs := make(map[string]*v1alpha1.Run, len(runList.Items))
@@ -2197,7 +2198,7 @@ func (s *Server) handleComparisonDetail(w http.ResponseWriter, r *http.Request) 
 	switch {
 	case wantJSON:
 		view, _, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, RepoRef{}, selectedEvalSet)
-		writeDetailJSON(w, view)
+		writeDetailJSON(w, r, view)
 	case wantMarkdown:
 		linkNamespace := s.linkNamespace(ns)
 		legacyNamespace := cmp.Or(comp.Namespace, ns)
@@ -2252,7 +2253,7 @@ func (s *Server) handleRepoComparisonDetail(w http.ResponseWriter, r *http.Reque
 	switch {
 	case wantJSON:
 		view, _, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, ref, selectedEvalSet)
-		writeDetailJSON(w, view)
+		writeDetailJSON(w, r, view)
 	case wantMarkdown:
 		linkNamespace := s.linkNamespace(ns)
 		legacyNamespace := cmp.Or(comp.Namespace, ns)
@@ -2272,7 +2273,7 @@ func (s *Server) buildComparisonDetailView(ctx context.Context, comparison *v1al
 		var run v1alpha1.Run
 		if err := s.readerFor(namespace).Get(ctx, types.NamespacedName{Namespace: namespace, Name: baseRunName}, &run); err != nil {
 			if !apierrors.IsNotFound(err) {
-				log.Printf("failed to get baseline run %s/%s: %v", namespace, baseRunName, err)
+				scoped.Log(ctx).Error(err, "failed to get baseline run", "namespace", namespace, "run", baseRunName)
 			}
 		} else {
 			baselineRun = &run
@@ -2283,7 +2284,7 @@ func (s *Server) buildComparisonDetailView(ctx context.Context, comparison *v1al
 		var run v1alpha1.Run
 		if err := s.readerFor(namespace).Get(ctx, types.NamespacedName{Namespace: namespace, Name: comparison.Spec.Candidate.Run}, &run); err != nil {
 			if !apierrors.IsNotFound(err) {
-				log.Printf("failed to get candidate run %s/%s: %v", namespace, comparison.Spec.Candidate.Run, err)
+				scoped.Log(ctx).Error(err, "failed to get candidate run", "namespace", namespace, "run", comparison.Spec.Candidate.Run)
 			}
 		} else {
 			candidateRun = &run
@@ -2334,7 +2335,7 @@ func (s *Server) renderComparisonDetailMarkdown(w http.ResponseWriter, r *http.R
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.WriteString(w, markdown); err != nil {
-		log.Printf("failed to write comparison markdown for %s/%s: %v", namespace, comparison.Name, err)
+		scoped.Log(ctx).Error(err, "failed to write comparison markdown", "namespace", namespace, "comparison", comparison.Name)
 	}
 }
 
@@ -2929,7 +2930,7 @@ func (s *Server) buildPullComparisonContext(ctx context.Context, namespace strin
 						models[model] = struct{}{}
 					}
 				} else if !apierrors.IsNotFound(err) {
-					log.Printf("failed to get candidate run %s/%s for PR switcher: %v", namespace, comparison.Spec.Candidate.Run, err)
+					scoped.Log(ctx).Error(err, "failed to get candidate run for PR switcher", "namespace", namespace, "run", comparison.Spec.Candidate.Run)
 				}
 			}
 			options = append(options, PullComparisonOption{
@@ -2986,7 +2987,7 @@ func (s *Server) handleRepoPullDetail(w http.ResponseWriter, r *http.Request) {
 	switch route.suffix {
 	case ".json":
 		view, _, _, _ := s.buildComparisonDetailView(ctx, selected, route.namespace, route.repoRef, selectedEvalSet)
-		writeDetailJSON(w, view)
+		writeDetailJSON(w, r, view)
 	case ".md":
 		htmlURL := withQueryParam(pullComparisonURL(route.repoRef, route.number, "", requestedComparison, linkNamespace), "evalSet", selectedEvalSet)
 		jsonURL := withQueryParam(pullComparisonURL(route.repoRef, route.number, ".json", requestedComparison, linkNamespace), "evalSet", selectedEvalSet)
@@ -4102,7 +4103,7 @@ func (s *Server) loadInspectSamples(ctx context.Context, logPath, logHash string
 	}
 	defer func() {
 		if closeError := stream.Close(); closeError != nil {
-			log.Printf("failed to close artifact stream for %s: %v", logPath, closeError)
+			scoped.Log(ctx).Error(closeError, "failed to close artifact stream", "path", logPath)
 		}
 	}()
 
@@ -4776,7 +4777,7 @@ func (s *Server) handleRepoRunEvals(w http.ResponseWriter, r *http.Request) {
 	if !runBelongs {
 		var compList v1alpha1.ComparisonList
 		if err := s.readerFor(ns).List(ctx, &compList, client.InNamespace(ns)); err != nil {
-			log.Printf("failed to list comparisons in namespace %s for run repo fallback: %v", ns, err)
+			scoped.Log(ctx).Error(err, "failed to list comparisons for run repo fallback", "namespace", ns)
 		}
 		runBelongs = runBelongsToRepo(&run, ref, compList.Items...)
 	}
@@ -4861,7 +4862,7 @@ func (s *Server) serveEvalArtifact(w http.ResponseWriter, r *http.Request, run *
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
 	if _, writeError := w.Write(data); writeError != nil {
-		log.Printf("error writing eval artifact %s for %s/%s eval %s: %v", matchedArtifact.Name, namespace, run.Name, evalID, writeError)
+		scoped.Log(r.Context()).Error(writeError, "error writing eval artifact", "artifact", matchedArtifact.Name, "namespace", namespace, "run", run.Name, "eval", evalID)
 	}
 }
 
@@ -4907,7 +4908,7 @@ func (s *Server) renderRunEvals(w http.ResponseWriter, r *http.Request, run *v1a
 	}
 
 	if !s.hasArtifactStorage() {
-		log.Printf("artifact storage not configured for UI (namespace=%s, run=%s, eval=%s)", ns, name, evalID)
+		scoped.Log(r.Context()).Info("artifact storage not configured for UI", "namespace", ns, "run", name, "eval", evalID)
 		if sampleID == "" {
 			if parsedRoute.format != "" {
 				httpError(w, http.StatusServiceUnavailable, "artifact storage is not configured", "", nil)
@@ -5054,7 +5055,7 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 		view.JSONLink = evalSamplesListURL(ref, ns, linkNS, name, evalID, ".json", requestedBranch, page)
 		view.MarkdownLink = evalSamplesListURL(ref, ns, linkNS, name, evalID, ".md", requestedBranch, page)
 		if wantJSON {
-			writeDetailJSON(w, view)
+			writeDetailJSON(w, r, view)
 			return
 		}
 		if wantMarkdown {
@@ -5062,7 +5063,7 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(http.StatusOK)
 			if _, err := io.WriteString(w, RenderEvalSamplesListMarkdown(view, htmlURL)); err != nil {
-				log.Printf("failed to write eval samples list markdown for %s/%s/%s: %v", ns, name, evalID, err)
+				scoped.Log(ctx).Error(err, "failed to write eval samples list markdown", "namespace", ns, "run", name, "eval", evalID)
 			}
 			return
 		}
@@ -5082,7 +5083,7 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 	isFallback := false
 	var summaryError error
 	if failureReason != inspectFailureNone {
-		log.Printf("failed to load eval log for %s/%s eval %s (path=%s, hash=%q, reason=%s): %v", ns, name, evalID, logPath, logHash, failureReason, err)
+		scoped.Log(ctx).Error(err, "failed to load eval log", "namespace", ns, "run", name, "eval", evalID, "path", logPath, "hash", logHash, "reason", failureReason)
 		// Fallback to summary.json when the full log could not be parsed, or could not be loaded.
 		var summarySamples []artifacts.ParsedInspectSample
 		var samplesTruncated bool
@@ -5109,7 +5110,7 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 			view.WarningLogPath = logPath
 			view.WarningLogURL = FormatLogURL(logPath)
 		} else if errors.Is(summaryError, errSummaryMismatch) {
-			log.Printf("refusing fallback summary.json for %s/%s eval %s (path=%s): %v", ns, name, evalID, logPath, summaryError)
+			scoped.Log(ctx).Error(summaryError, "refusing fallback summary.json", "namespace", ns, "run", name, "eval", evalID, "path", logPath)
 		}
 	}
 	if !isFallback {
@@ -5332,26 +5333,27 @@ func (s *Server) loadATIFTranscriptRows(ctx context.Context, run *v1alpha1.Run, 
 	if artifact == nil {
 		return nil
 	}
+	logger := scoped.Log(ctx)
 	if statusCode, message := s.validateRunArtifactPath(run.Name, run.Spec.Repo.Commit, artifact.Path, "artifact path"); statusCode != 0 {
-		log.Printf("skipping ATIF trajectory artifact %q for %s/%s eval %s (path=%s): %s", artifact.Name, run.Namespace, run.Name, matchedEval.ID, artifact.Path, message)
+		logger.Info("skipping ATIF trajectory artifact", "artifact", artifact.Name, "namespace", run.Namespace, "run", run.Name, "eval", matchedEval.ID, "path", artifact.Path, "reason", message)
 		return nil
 	}
 	if artifact.SizeBytes > artifacts.DefaultMaxLoadBytes {
-		log.Printf("skipping oversized ATIF trajectory artifact %q for %s/%s eval %s (%d bytes > %d)", artifact.Name, run.Namespace, run.Name, matchedEval.ID, artifact.SizeBytes, artifacts.DefaultMaxLoadBytes)
+		logger.Info("skipping oversized ATIF trajectory artifact", "artifact", artifact.Name, "namespace", run.Namespace, "run", run.Name, "eval", matchedEval.ID, "sizeBytes", artifact.SizeBytes, "maxBytes", artifacts.DefaultMaxLoadBytes)
 		return nil
 	}
 	data, err := s.artifactSink.Load(ctx, artifact.Path)
 	if err != nil {
-		log.Printf("failed to load ATIF trajectory artifact %q for %s/%s eval %s (path=%s): %v", artifact.Name, run.Namespace, run.Name, matchedEval.ID, artifact.Path, err)
+		logger.Error(err, "failed to load ATIF trajectory artifact", "artifact", artifact.Name, "namespace", run.Namespace, "run", run.Name, "eval", matchedEval.ID, "path", artifact.Path)
 		return nil
 	}
 	if int64(len(data)) > artifacts.DefaultMaxLoadBytes {
-		log.Printf("skipping oversized ATIF trajectory artifact %q for %s/%s eval %s (%d bytes > %d)", artifact.Name, run.Namespace, run.Name, matchedEval.ID, len(data), artifacts.DefaultMaxLoadBytes)
+		logger.Info("skipping oversized ATIF trajectory artifact", "artifact", artifact.Name, "namespace", run.Namespace, "run", run.Name, "eval", matchedEval.ID, "sizeBytes", len(data), "maxBytes", artifacts.DefaultMaxLoadBytes)
 		return nil
 	}
 	document, err := artifacts.ParseATIFTrajectories(bytes.NewReader(data))
 	if err != nil {
-		log.Printf("failed to parse ATIF trajectory artifact %q for %s/%s eval %s (path=%s): %v", artifact.Name, run.Namespace, run.Name, matchedEval.ID, artifact.Path, err)
+		logger.Error(err, "failed to parse ATIF trajectory artifact", "artifact", artifact.Name, "namespace", run.Namespace, "run", run.Name, "eval", matchedEval.ID, "path", artifact.Path)
 		return nil
 	}
 	atifRows := artifacts.ATIFDocumentToTranscript(document)
@@ -5447,7 +5449,7 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	samples, failureReason, err := s.loadInspectSamples(ctx, logPath, logHash)
 	var summaryError error
 	if failureReason != inspectFailureNone {
-		log.Printf("failed to load eval log for %s/%s eval %s (path=%s, hash=%q, reason=%s): %v", ns, name, evalID, logPath, logHash, failureReason, err)
+		scoped.Log(ctx).Error(err, "failed to load eval log", "namespace", ns, "run", name, "eval", evalID, "path", logPath, "hash", logHash, "reason", failureReason)
 		var summarySamples []artifacts.ParsedInspectSample
 		summarySamples, _, summaryError = s.loadTaskSamplesFromSummary(ctx, logPath, name, logHash)
 		if summaryError == nil && len(summarySamples) > 0 {
@@ -5462,7 +5464,7 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		if errors.Is(summaryError, errSummaryMismatch) {
-			log.Printf("refusing fallback summary.json for %s/%s eval %s (path=%s): %v", ns, name, evalID, logPath, summaryError)
+			scoped.Log(ctx).Error(summaryError, "refusing fallback summary.json", "namespace", ns, "run", name, "eval", evalID, "path", logPath)
 		}
 	}
 	if loadErrorMessage := evalLogMismatchMessage(failureReason, err, summaryError, "Transcript details"); loadErrorMessage != "" {
@@ -5628,7 +5630,7 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 
 	switch resolvedFormat {
 	case ".json":
-		writeDetailJSON(w, view)
+		writeDetailJSON(w, r, view)
 		return
 	case ".md":
 		markdown := RenderSampleTranscriptMarkdown(view, htmlURL)
@@ -5636,7 +5638,7 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		if _, err := io.WriteString(w, markdown); err != nil {
-			log.Printf("failed to write sample transcript markdown for %s/%s/%s/%s: %v", ns, name, evalID, sampleID, err)
+			scoped.Log(ctx).Error(err, "failed to write sample transcript markdown", "namespace", ns, "run", name, "eval", evalID, "sample", sampleID)
 		}
 		return
 	}

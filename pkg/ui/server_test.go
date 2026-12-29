@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -42,12 +41,14 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2/textlogger"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -3769,12 +3770,12 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 		server := NewServer(Config{Client: fakeClient, ArtifactSink: trackedSink})
 
 		var logBuffer bytes.Buffer
-		previousWriter := log.Writer()
-		log.SetOutput(&logBuffer)
-		t.Cleanup(func() { log.SetOutput(previousWriter) })
+		testLogger := textlogger.NewLogger(textlogger.NewConfig(textlogger.Output(&logBuffer)))
+		listRequest := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-failing/evals/triage%2Fcheck/samples", nil)
+		listRequest = listRequest.WithContext(scoped.WithLog(listRequest.Context(), testLogger))
 
 		listResponse := httptest.NewRecorder()
-		server.ServeHTTP(listResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-failing/evals/triage%2Fcheck/samples", nil))
+		server.ServeHTTP(listResponse, listRequest)
 		if listResponse.Code != http.StatusOK {
 			t.Fatalf("expected 200 OK alert page on mismatch, got %d: %s", listResponse.Code, listResponse.Body.String())
 		}
