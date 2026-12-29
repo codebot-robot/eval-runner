@@ -6179,10 +6179,14 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	must(kubeClient.Update(ctx, &mockSandbox))
 
 	// Watch mapping resolves both companion mock Sandbox and Pod to owning Run; unready/empty-IP gates setupCommand.
-	mockPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: mockSandboxName, Namespace: "eval-runner-sandbox", Labels: map[string]string{discovery.LabelRole: discovery.RoleEvalSetMock},
-		OwnerReferences: []metav1.OwnerReference{{APIVersion: sandboxv1beta1.GroupVersion.String(), Kind: "Sandbox", Name: mockSandbox.Name, UID: mockSandbox.UID, Controller: ptr.To(true)}},
-	}}
+	mockPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: mockSandboxName, Namespace: "eval-runner-sandbox", UID: "mock-pod-uid-1",
+			Labels:          map[string]string{discovery.LabelRole: discovery.RoleEvalSetMock},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: sandboxv1beta1.GroupVersion.String(), Kind: "Sandbox", Name: mockSandbox.Name, UID: mockSandbox.UID, Controller: ptr.To(true)}},
+		},
+		Spec: corev1.PodSpec{NodeName: "worker-node-1"},
+	}
 	must(kubeClient.Create(ctx, mockPod))
 	for _, watched := range []client.Object{&mockSandbox, mockPod} {
 		if requests := reconciler.enqueueRunForSandboxOrPod(ctx, watched); len(requests) != 1 || requests[0].Name != run.Name || requests[0].Namespace != run.Namespace {
@@ -6202,20 +6206,22 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	if outcome := reconcileBoot(); warm.state != v1alpha1.EvalSetSandboxStateSettingUp || !outcome.result.pollingAsync {
 		t.Fatalf("ready mock outcome = (state=%s, polling=%v), want (SettingUp, true)", warm.state, outcome.result.pollingAsync)
 	}
-	if len(portalClient.binds) != 1 || portalClient.binds[0].podUID != string(ownerPod.UID) {
-		t.Fatalf("expected 1 scoped portal bind for %s, got %+v", ownerPod.UID, portalClient.binds)
+	if len(portalClient.binds) != 2 || portalClient.binds[0].podUID != string(mockPod.UID) || len(portalClient.binds[0].policy.GetRules()) != 0 || portalClient.binds[1].podUID != string(ownerPod.UID) {
+		t.Fatalf("expected fail-closed mock bind + owner bind, got %+v", portalClient.binds)
 	}
-	if matched := portalClient.binds[0].policy.Match(portalsv1.ProtocolHTTPS, "github.test", 443); matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != "http://10.0.2.20:8080" {
+	if matched := portalClient.binds[1].policy.Match(portalsv1.ProtocolHTTPS, "github.test", 443); matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != "http://10.0.2.20:8080" {
 		t.Fatalf("bound mock route = %+v, want BackendUrl http://10.0.2.20:8080", matched)
 	}
 	// Companion mock PodIP change triggers a clean re-bind with the updated BackendUrl; unchanged IP does not re-bind.
-	if waiting, err := reconciler.ensureTaskSetServicePortalBound(ctx, run, evalSet, warm, ownerPod, map[string]string{"github": "10.0.2.20"}); waiting || err != nil || len(portalClient.binds) != 1 {
+	if waiting, err := reconciler.ensureTaskSetServicePortalBound(ctx, run, evalSet, warm, ownerPod, map[string]*corev1.Pod{"github": mockPod}); waiting || err != nil || len(portalClient.binds) != 2 {
 		t.Fatalf("unchanged mock IP should not re-bind: waiting=%v err=%v binds=%d", waiting, err, len(portalClient.binds))
 	}
-	if waiting, err := reconciler.ensureTaskSetServicePortalBound(ctx, run, evalSet, warm, ownerPod, map[string]string{"github": "10.0.2.33"}); waiting || err != nil || len(portalClient.binds) != 2 {
+	updatedMockPod := mockPod.DeepCopy()
+	updatedMockPod.Status.PodIP = "10.0.2.33"
+	if waiting, err := reconciler.ensureTaskSetServicePortalBound(ctx, run, evalSet, warm, ownerPod, map[string]*corev1.Pod{"github": updatedMockPod}); waiting || err != nil || len(portalClient.binds) != 3 {
 		t.Fatalf("changed mock IP should re-bind: waiting=%v err=%v binds=%d", waiting, err, len(portalClient.binds))
 	}
-	if matched := portalClient.binds[1].policy.Match(portalsv1.ProtocolHTTPS, "github.test", 443); matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != "http://10.0.2.33:8080" {
+	if matched := portalClient.binds[2].policy.Match(portalsv1.ProtocolHTTPS, "github.test", 443); matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != "http://10.0.2.33:8080" {
 		t.Fatalf("re-bound mock route = %+v, want BackendUrl http://10.0.2.33:8080", matched)
 	}
 
@@ -6264,13 +6270,104 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	}
 	must(kubeClient.Create(ctx, noPortalRun))
 	noPortalReconciler := &RunReconciler{Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", Now: func() time.Time { return now }}
-	if _, err := noPortalReconciler.ensureTaskSetServicePortalBound(ctx, noPortalRun, evalSet, warm, ownerPod, map[string]string{"github": "10.0.2.20"}); err == nil || !strings.Contains(err.Error(), "requires service portal") {
+	if _, err := noPortalReconciler.ensureTaskSetServicePortalBound(ctx, noPortalRun, evalSet, warm, ownerPod, map[string]*corev1.Pod{"github": mockPod}); err == nil || !strings.Contains(err.Error(), "requires service portal") {
 		t.Fatalf("expected ensureTaskSetServicePortalBound error without service portal, got %v", err)
 	}
 	var bootResult evalSetReconcileResult
 	must(noPortalReconciler.bootEvalSetSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(noPortalRun)}, noPortalRun, plan, []string{evalSet.Name}, &bootResult, noPortalReconciler.newResourceScheduler(noPortalRun)))
 	if noPortalRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(noPortalRun.Status.Evals[0].Message, "requires service portal") {
 		t.Fatalf("expected mock evalSet boot without service portal to fail eval cleanly, got phase=%s msg=%q", noPortalRun.Status.Evals[0].Phase, noPortalRun.Status.Evals[0].Message)
+	}
+
+	// Multi-mock peer policy binding: waits for all PodIPs, gates Booting on bind failure, binds peer-only policies with zero secrets, blocks leasing on failed PodIP re-bind, and re-binds only affected pods.
+	multiEvalSet := v1alpha1.ManifestEvalSet{Name: "multi-mock", Image: "suite:v1", Mocks: []v1alpha1.ManifestMockService{
+		{Name: "github", Image: "mock-github:v1", Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"github.test"}, TargetPort: 8080}}},
+		{Name: "token-broker", Image: "mock-broker:v1", Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"token-broker.internal"}, Port: ptr.To[int32](8080), TargetPort: 9090}}},
+	}}
+	multiRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-multi-mock", Namespace: "eval-runner", UID: "uid-multi"}, Spec: v1alpha1.RunSpec{Repo: repoSpec, Model: "mock/model"}, Status: v1alpha1.RunStatus{Evals: []v1alpha1.EvalStatus{{ID: "eval-1", Phase: v1alpha1.EvalPhasePending}}}}
+	multiPlan := buildEvalSetPlan(&v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "eval-1", EvalSet: multiEvalSet.Name, Command: []string{"true"}}}, EvalSets: []v1alpha1.ManifestEvalSet{multiEvalSet}})
+	multiOwner := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: discovery.EvalSetSandboxNameForRun(multiRun.Name, multiEvalSet.Name, "1"), Namespace: "eval-runner-sandbox", UID: "owner-uid-multi", Labels: map[string]string{discovery.LabelRunName: multiRun.Name, discovery.LabelRunNamespace: multiRun.Namespace}}, Status: sandboxv1beta1.SandboxStatus{Conditions: []metav1.Condition{{Type: string(sandboxv1beta1.SandboxConditionReady), Status: metav1.ConditionTrue}}}}
+	readyPod := func(name string, uid, ownerUID types.UID, ip string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: multiOwner.Namespace, UID: uid, OwnerReferences: []metav1.OwnerReference{{UID: ownerUID, Controller: ptr.To(true)}}}, Spec: corev1.PodSpec{NodeName: "worker-node-1"}, Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+	}
+	multiOwnerPod := readyPod(multiOwner.Name, "owner-pod-uid-multi", multiOwner.UID, "10.0.1.10")
+	must(kubeClient.Create(ctx, multiRun))
+	must(kubeClient.Create(ctx, multiOwner))
+	must(kubeClient.Create(ctx, multiOwnerPod))
+	multiMockPods := map[string]*corev1.Pod{}
+	for _, mock := range multiEvalSet.Mocks {
+		mockSandbox, err := discovery.BuildEvalSetMockSandbox(multiOwner, multiEvalSet.Name, mock, mock.Image, "", true)
+		must(err)
+		mockSandbox.UID = types.UID("sandbox-uid-" + mock.Name)
+		multiMockPods[mock.Name] = readyPod(mockSandbox.Name, types.UID("pod-uid-"+mock.Name), mockSandbox.UID, "")
+		must(kubeClient.Create(ctx, mockSandbox))
+		must(kubeClient.Create(ctx, multiMockPods[mock.Name]))
+	}
+	multiWarm := &warmSandbox{sandboxID: "1", sandboxName: multiOwner.Name, state: v1alpha1.EvalSetSandboxStateBooting}
+	multiPool, multiSandboxes := &evalSetPool{taskSetName: multiEvalSet.Name, sandboxes: map[string]*warmSandbox{"1": multiWarm}}, map[string]sandboxv1beta1.Sandbox{multiOwner.Name: *multiOwner}
+	setMultiIP := func(name, ip string) {
+		multiMockPods[name].Status.PodIP = ip
+		must(kubeClient.Status().Update(ctx, multiMockPods[name]))
+	}
+	bootMulti := func() warmSandboxAdvanceOutcome {
+		return reconciler.reconcileBootingWarmSandbox(ctx, multiRun, multiPlan, multiPool, multiWarm, multiEvalSet, multiSandboxes, now, time.Minute)
+	}
+	idleMulti := func() warmSandboxAdvanceOutcome {
+		return reconciler.advanceWarmSandbox(ctx, multiRun, multiPlan, nil, multiSandboxes, now, time.Minute, 1024, warmSandboxAdvanceItem{pool: multiPool, warm: multiWarm, taskSetName: multiEvalSet.Name, taskSet: multiEvalSet, taskSetExists: true})
+	}
+
+	bindsStart := len(portalClient.binds)
+	setMultiIP("github", "10.0.2.20")
+	if out := bootMulti(); !out.result.waitingForPod || multiWarm.state != v1alpha1.EvalSetSandboxStateBooting || len(portalClient.binds) != bindsStart {
+		t.Fatalf("partial PodIPs = (waiting=%v, state=%s, newBinds=%d), want (true, Booting, 0)", out.result.waitingForPod, multiWarm.state, len(portalClient.binds)-bindsStart)
+	}
+	setMultiIP("token-broker", "10.0.2.21")
+	portalClient.bindErr = errors.New("portal unavailable")
+	if out := bootMulti(); out.reconcileErr == nil || multiWarm.state != v1alpha1.EvalSetSandboxStateBooting {
+		t.Fatalf("bind error = (err=%v, state=%s), want error in Booting", out.reconcileErr, multiWarm.state)
+	}
+	portalClient.bindErr = nil
+	if out := bootMulti(); out.reconcileErr != nil || out.result.waitingForPod || multiWarm.state != v1alpha1.EvalSetSandboxStateIdle {
+		t.Fatalf("boot after recovery = (state=%s, waiting=%v, err=%v), want Idle", multiWarm.state, out.result.waitingForPod, out.reconcileErr)
+	}
+	if p := portalClient.policies["pod-uid-github"]; p == nil || p.Match(portalsv1.ProtocolHTTP, "token-broker.internal", 8080) == nil || p.Match(portalsv1.ProtocolHTTPS, "github.test", 443) != nil || p.Match(portalsv1.ProtocolHTTPS, "generativelanguage.googleapis.com", 443) != nil {
+		t.Fatalf("unexpected github mock policy: %+v", p)
+	}
+	if p := portalClient.policies["pod-uid-token-broker"]; p == nil || p.Match(portalsv1.ProtocolHTTPS, "github.test", 443) == nil || p.Match(portalsv1.ProtocolHTTP, "token-broker.internal", 8080) != nil {
+		t.Fatalf("unexpected token-broker mock policy: %+v", p)
+	}
+	for _, bind := range portalClient.binds[bindsStart:] {
+		if strings.HasPrefix(bind.podUID, "pod-uid-") && len(bind.secrets) != 0 {
+			t.Fatalf("companion mock bind %s received secrets: %+v", bind.podUID, bind.secrets)
+		}
+	}
+	setMultiIP("token-broker", "10.0.2.99")
+	portalClient.bindErr = errors.New("re-bind failed")
+	if out := idleMulti(); out.reconcileErr == nil {
+		t.Fatal("expected idle reconcile error when peer mock re-bind fails")
+	}
+	var multiLeaseResult evalSetReconcileResult
+	must(reconciler.leasePendingTasksToIdleSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(multiRun)}, multiRun, &runEvalSetPools{pools: map[string]*evalSetPool{multiEvalSet.Name: multiPool}}, multiPlan, nil, multiSandboxes, reconciler.newResourceScheduler(multiRun), &multiLeaseResult))
+	if !multiLeaseResult.waitingForPod || multiRun.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("stale mock binding should block eval leasing, got result=%+v phase=%s", multiLeaseResult, multiRun.Status.Evals[0].Phase)
+	}
+	portalClient.bindErr = nil
+	bindsBeforeRebind := len(portalClient.binds)
+	if out := idleMulti(); out.reconcileErr != nil || out.result.waitingForPod {
+		t.Fatalf("expected clean peer mock + owner re-bind, got waiting=%v err=%v", out.result.waitingForPod, out.reconcileErr)
+	}
+	if got := portalClient.policies["pod-uid-github"].Match(portalsv1.ProtocolHTTP, "token-broker.internal", 8080); got == nil || got.GetHttp().GetEffects().GetBackendUrl() != "http://10.0.2.99:9090" {
+		t.Fatalf("github peer route after IP change = %+v, want http://10.0.2.99:9090", got)
+	}
+	var reboundPods []string
+	for _, bind := range portalClient.binds[bindsBeforeRebind:] {
+		reboundPods = append(reboundPods, bind.podUID)
+	}
+	if !slices.Equal(reboundPods, []string{"pod-uid-github", string(multiOwnerPod.UID)}) {
+		t.Fatalf("rebound pods = %v, want [pod-uid-github %s]", reboundPods, multiOwnerPod.UID)
+	}
+	if out := idleMulti(); out.reconcileErr != nil || len(portalClient.binds) != bindsBeforeRebind+2 {
+		t.Fatalf("unchanged idle reconcile should not re-bind: err=%v binds=%d", out.reconcileErr, len(portalClient.binds))
 	}
 }
 
@@ -6364,7 +6461,8 @@ func TestEvalSetPool_MockResetHooks(t *testing.T) {
 			}
 			mockSandbox.UID = types.UID("uid-" + mockSandbox.Name)
 			mockPod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{Name: mockSandbox.Name, Namespace: mockSandbox.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: mockSandbox.UID, Controller: ptr.To(true)}}},
+				ObjectMeta: metav1.ObjectMeta{Name: mockSandbox.Name, Namespace: mockSandbox.Namespace, UID: types.UID("pod-" + mockSandbox.Name), OwnerReferences: []metav1.OwnerReference{{UID: mockSandbox.UID, Controller: ptr.To(true)}}},
+				Spec:       corev1.PodSpec{NodeName: "node-1"},
 				Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: mockHost, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
 			}
 			objects = append(objects, mockSandbox, mockPod)

@@ -2141,3 +2141,68 @@ func TestBuildServicePortalEgressPolicy_EvalSetMockRoutes(t *testing.T) {
 		t.Errorf("unmocked GCP host should retain ReplaceHeaders, got %+v", matched)
 	}
 }
+
+func TestBuildEvalSetMockEgressPolicy(t *testing.T) {
+	type routeCheck struct {
+		protocol portalsv1.Protocol
+		host     string
+		port     int32
+	}
+	mocks := []v1alpha1.ManifestMockService{
+		{Name: "github", Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"github.com", "api.github.com"}, TargetPort: 8080}}},
+		{Name: "token-broker", Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"token-broker.internal"}, Port: ptr.To[int32](8080), TargetPort: 9090}}},
+		{Name: "ipv6-mock", Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"ipv6.test"}, TargetPort: 9443}}},
+	}
+	assertDenied := func(label string, policy *portalsv1.EgressPolicy, extra ...routeCheck) {
+		t.Helper()
+		checks := append([]routeCheck{
+			{portalsv1.ProtocolHTTPS, "generativelanguage.googleapis.com", 443}, {portalsv1.ProtocolHTTPS, "storage.googleapis.com", 443},
+			{portalsv1.ProtocolHTTPS, "us-docker.pkg.dev", 443}, {portalsv1.ProtocolHTTPS, "pypi.org", 443},
+			{portalsv1.ProtocolHTTP, "169.254.169.254", 80}, {portalsv1.ProtocolHTTP, "deb.debian.org", 80},
+		}, extra...)
+		for _, check := range checks {
+			if matched := policy.Match(check.protocol, check.host, check.port); matched != nil {
+				t.Errorf("%s unexpectedly allowed %s %s:%d: %+v", label, check.protocol, check.host, check.port, matched)
+			}
+		}
+	}
+
+	singleRoutes, _, _ := buildEvalSetMockPortalRoutes(mocks[:1], map[string]string{"github": "10.244.0.15"})
+	singlePolicy := buildEvalSetMockEgressPolicy(peerEvalSetMockRoutes(singleRoutes, "github"))
+	if singlePolicy == nil || len(singlePolicy.GetRules()) != 0 || singlePolicy.Validate() != nil {
+		t.Fatalf("single-mock policy = %+v (validate=%v), want valid empty policy", singlePolicy, singlePolicy.Validate())
+	}
+	assertDenied("single-mock", singlePolicy, routeCheck{portalsv1.ProtocolHTTPS, "github.com", 443})
+
+	multiRoutes, _, _ := buildEvalSetMockPortalRoutes(mocks, map[string]string{"github": "10.244.0.15", "token-broker": "10.244.0.16", "ipv6-mock": "fd00::10"})
+	githubPolicy := buildEvalSetMockEgressPolicy(peerEvalSetMockRoutes(multiRoutes, "github"))
+	if err := githubPolicy.Validate(); err != nil {
+		t.Fatalf("github peer policy.Validate() error: %v", err)
+	}
+	if m := githubPolicy.Match(portalsv1.ProtocolHTTP, "token-broker.internal", 8080); m == nil || m.GetHttp().GetEffects().GetBackendUrl() != "http://10.244.0.16:9090" {
+		t.Fatalf("github -> token-broker = %+v, want http://10.244.0.16:9090", m)
+	}
+	if m := githubPolicy.Match(portalsv1.ProtocolHTTPS, "ipv6.test", 443); m == nil || m.GetHttps().GetEffects().GetBackendUrl() != "http://[fd00::10]:9443" {
+		t.Fatalf("github -> ipv6-mock = %+v, want http://[fd00::10]:9443", m)
+	}
+	assertDenied("github-mock", githubPolicy,
+		routeCheck{portalsv1.ProtocolHTTPS, "github.com", 443}, routeCheck{portalsv1.ProtocolHTTPS, "api.github.com", 443}, routeCheck{portalsv1.ProtocolHTTP, "token-broker.internal", 80},
+	)
+
+	portalClient := &fakeServicePortalClient{bindings: map[string]map[string]*portalsv1.SecretMetadata{"pod-1": {}}, policies: map[string]*portalsv1.EgressPolicy{"pod-1": githubPolicy}}
+	reconciler := &RunReconciler{ServicePortalClient: portalClient}
+	if needsBind, err := reconciler.inspectServicePortalMockBinding(t.Context(), &v1alpha1.Run{}, "pod-1", githubPolicy); err != nil || needsBind {
+		t.Fatalf("exact policy inspect = (%v, %v), want (false, nil)", needsBind, err)
+	}
+	updatedRoutes, _, _ := buildEvalSetMockPortalRoutes(mocks, map[string]string{"github": "10.244.0.15", "token-broker": "10.244.0.99", "ipv6-mock": "fd00::10"})
+	extraPortPolicy := buildEvalSetMockEgressPolicy(peerEvalSetMockRoutes(multiRoutes, "github"))
+	extraPortPolicy.Rules[0].GetHttp().Ports.Numbers = append(extraPortPolicy.Rules[0].GetHttp().Ports.Numbers, 8081)
+	for name, boundPolicy := range map[string]*portalsv1.EgressPolicy{
+		"nil": nil, "empty": singlePolicy, "extra-port": extraPortPolicy, "peer-ip": buildEvalSetMockEgressPolicy(peerEvalSetMockRoutes(updatedRoutes, "github")),
+	} {
+		portalClient.policies["pod-1"] = boundPolicy
+		if needsBind, err := reconciler.inspectServicePortalMockBinding(t.Context(), &v1alpha1.Run{}, "pod-1", githubPolicy); err != nil || !needsBind {
+			t.Errorf("drift %s inspect = (%v, %v), want (true, nil)", name, needsBind, err)
+		}
+	}
+}
