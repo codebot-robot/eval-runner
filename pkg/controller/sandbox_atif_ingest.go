@@ -24,7 +24,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
-	"sigs.k8s.io/controller-runtime/pkg/log"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 )
 
 const sandboxATIFArtifactName = "trajectory.atif.jsonl"
@@ -45,7 +45,7 @@ func (r *RunReconciler) ingestSandboxATIFTrajectory(ctx context.Context, run *v1
 		return nil, nil
 	}
 
-	logger := log.FromContext(ctx).WithValues("eval", evalID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("eval", evalID, "run", run.Name)
 	stepTimeout := r.taskArtifactStepTimeout()
 	maxFileBytes := r.maxTaskArtifactBytes()
 

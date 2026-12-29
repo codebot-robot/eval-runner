@@ -25,12 +25,12 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/scheduler"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const resourcePoolDinD = "dind"
@@ -131,7 +131,7 @@ func (s *resourceScheduler) ensurePools(ctx context.Context) error {
 	}
 	r := s.reconciler
 	if err := r.ensureConfigPooledResourcesSynced(ctx); err != nil {
-		logf.FromContext(ctx).V(1).Info("Skipping config PooledResource sync during resource scheduling", "error", err)
+		scoped.Log(ctx).V(1).Info("Skipping config PooledResource sync during resource scheduling", "error", err)
 	}
 	r.cfgMu.RLock()
 	hasConfigGCP, hasConfigGKE := len(r.Config.GCPProjectPool) > 0, len(r.Config.GKEClusterPool) > 0
@@ -278,7 +278,7 @@ func (s *resourceScheduler) reclaimParkedSandboxesForPool(ctx context.Context, p
 		if reclaimed == 0 && failOnZeroError {
 			return 0, err
 		}
-		logf.FromContext(ctx).V(1).Info("Parked warm evalSet sandbox reclamation encountered error",
+		scoped.Log(ctx).V(1).Info("Parked warm evalSet sandbox reclamation encountered error",
 			"run", s.run.Name, "resourcePool", pool.name, "reclaimed", reclaimed, "error", err)
 	}
 	return reclaimed, nil
@@ -350,7 +350,7 @@ func (s *resourceScheduler) yieldIdleWarmSandboxes(
 	if len(yielded) == 0 {
 		return dispatches, nil
 	}
-	logger := logf.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	kept := make([]pendingLeaseDispatch, 0, len(dispatches)-len(yielded))
 	for i, dispatch := range dispatches {
 		if decision, shouldYield := yielded[i]; shouldYield {
@@ -386,7 +386,7 @@ func (s *resourceScheduler) scanCompetingActions(ctx context.Context) error {
 	if err := s.reconciler.runClient().List(ctx, &runList, client.InNamespace(s.run.Namespace)); err != nil {
 		return fmt.Errorf("listing active runs for resource scheduling: %w", err)
 	}
-	logger := logf.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	needPrebuilds := slices.ContainsFunc(s.pools, func(pool resourcePool) bool { return pool.matchesPrebuild != nil })
 	var prebuildSandboxesByRun map[string]map[string]sandboxv1beta1.Sandbox
 	competingByPool := make(map[string][]scheduler.ScoredAction, len(s.pools))
@@ -558,7 +558,7 @@ func (s *resourceScheduler) reservePoolSlots(
 			break
 		}
 	}
-	logger := logf.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	if deferredReason != "" && grantedSlots < desiredSlots {
 		logger.V(1).Info("Deferring "+workloadLabel+" launch; higher-ROI competing work waiting",
 			"run", s.run.Name, "resourcePool", pool.name, "grantedSlots", grantedSlots, "activeSlots", activeSlots, "limit", pool.limit, "reason", deferredReason)
@@ -601,7 +601,7 @@ func (s *resourceScheduler) reservePooledResourceLease(ctx context.Context, pool
 		if deferredReason == "" {
 			_, deferredReason = allowedPoolSlots([]scheduler.ScoredAction{ownScored}, competingRanked, 0)
 		}
-		logf.FromContext(ctx).V(1).Info("Deferring pooled resource launch; higher-ROI competing work waiting",
+		scoped.Log(ctx).V(1).Info("Deferring pooled resource launch; higher-ROI competing work waiting",
 			"run", s.run.Name, "resourcePool", pool.name, "activeSlots", active, "limit", limit, "reason", deferredReason)
 		return false, noop, nil
 	}
@@ -611,7 +611,7 @@ func (s *resourceScheduler) reservePooledResourceLease(ctx context.Context, pool
 func (s *resourceScheduler) gatePooledResourceLease(ctx context.Context, poolName string, action scheduler.Action, ownerKey, ownerName string) (func(), bool) {
 	allowed, release, err := s.reservePooledResourceLease(ctx, poolName, action)
 	if err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to schedule pooled resource lease; waiting", ownerKey, ownerName, "resourcePool", poolName)
+		scoped.Log(ctx).Error(err, "Failed to schedule pooled resource lease; waiting", ownerKey, ownerName, "resourcePool", poolName)
 		return nil, false
 	}
 	return release, allowed
@@ -761,7 +761,7 @@ func (s *resourceScheduler) reservePrebuildSlots(
 			deferred[strings.TrimPrefix(scored.Action.ID, prefix)] = true
 		}
 		if len(ownResult.Skipped) > 0 {
-			logf.FromContext(ctx).V(1).Info("Deferring prebuild launch; higher-ROI competing work waiting",
+			scoped.Log(ctx).V(1).Info("Deferring prebuild launch; higher-ROI competing work waiting",
 				"run", s.run.Name, "resourcePool", pool.name,
 				"reason", fmt.Sprintf("own=%s; waiting %s (%s)", ownResult.Skipped[0].Reason, competingRanked[0].Action.ID, competingRanked[0].Reason))
 		}
@@ -911,7 +911,7 @@ func (s *resourceScheduler) findComparisonForRun(ctx context.Context, run *v1alp
 		var comparison v1alpha1.Comparison
 		if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: comparisonName}, &comparison); err != nil {
 			if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
-				logf.FromContext(ctx).V(1).Info("Unable to read Comparison for PR affinity scheduling; falling back to default PR priority", "run", run.Name, "comparison", comparisonName, "error", err)
+				scoped.Log(ctx).V(1).Info("Unable to read Comparison for PR affinity scheduling; falling back to default PR priority", "run", run.Name, "comparison", comparisonName, "error", err)
 			}
 			return nil
 		}
@@ -928,7 +928,7 @@ func (s *resourceScheduler) findComparisonForRun(ctx context.Context, run *v1alp
 		var comparisonList v1alpha1.ComparisonList
 		if err := reader.List(ctx, &comparisonList, client.InNamespace(s.run.Namespace)); err != nil {
 			if !meta.IsNoMatchError(err) {
-				logf.FromContext(ctx).V(1).Info("Unable to list Comparisons for PR affinity scheduling; falling back to default PR priority", "run", s.run.Name, "error", err)
+				scoped.Log(ctx).V(1).Info("Unable to list Comparisons for PR affinity scheduling; falling back to default PR priority", "run", s.run.Name, "error", err)
 			}
 			return nil
 		}

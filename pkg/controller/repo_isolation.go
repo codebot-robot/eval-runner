@@ -31,6 +31,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -38,7 +39,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -187,7 +187,7 @@ func (r *RunReconciler) stagedRepoInstructionPath(run *v1alpha1.Run, instruction
 func (r *RunReconciler) cleanupRunVerifyStaging(runKey string) {
 	stagingDir := r.runVerifyStagingDir(runKey)
 	if err := os.RemoveAll(stagingDir); err != nil && !os.IsNotExist(err) {
-		log.Log.V(1).Info("failed to remove run verify staging directory", "path", stagingDir, "error", err)
+		scoped.Log(context.Background()).V(1).Info("failed to remove run verify staging directory", "path", stagingDir, "error", err)
 	}
 }
 
@@ -368,7 +368,7 @@ func (r *RunReconciler) stageSingleVerifyArchive(
 	tempPath := tempFile.Name()
 	if _, readErr := sandboxClient.ReadFileTo(stageContext, sandboxVerifyArchiveName, tempFile, MaxVerifyArchiveBytes); readErr != nil {
 		if cleanupErr := errors.Join(tempFile.Close(), os.Remove(tempPath)); cleanupErr != nil {
-			log.FromContext(ctx).V(1).Info("failed to clean up temporary verify archive", "path", tempPath, "error", cleanupErr)
+			scoped.Log(ctx).V(1).Info("failed to clean up temporary verify archive", "path", tempPath, "error", cleanupErr)
 		}
 		var limitErr *discovery.LimitError
 		if errors.As(readErr, &limitErr) {
@@ -386,7 +386,7 @@ func (r *RunReconciler) stageSingleVerifyArchive(
 	if _, cleanupErr := executeSandboxWithTimeout(stageContext, sandboxClient, sandboxclient.ProcessConfig{
 		Command: []string{"rm", "-f", "--", sandboxVerifyArchivePath},
 	}); cleanupErr != nil {
-		log.FromContext(ctx).V(1).Info("failed to remove temporary verify archive in discovery sandbox", "error", cleanupErr)
+		scoped.Log(ctx).V(1).Info("failed to remove temporary verify archive in discovery sandbox", "error", cleanupErr)
 	}
 	return nil
 }
@@ -512,7 +512,7 @@ func (r *RunReconciler) ensureRunVerifyStaging(
 		return true, ctrl.Result{}, nil
 	}
 
-	logger := log.FromContext(ctx).WithValues("run", run.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name)
 	sandbox, findErr := r.findDiscoverySandbox(ctx, run)
 	if findErr != nil {
 		return false, ctrl.Result{}, fmt.Errorf("find restage sandbox: %w", findErr)
@@ -556,7 +556,7 @@ func (r *RunReconciler) restageVerifyInputsFromSandbox(
 	sandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
 ) (bool, ctrl.Result, error) {
-	logger := log.FromContext(ctx).WithValues("run", run.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name)
 	sandboxKey := types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}
 
 	endpoint, resolvedPod := r.resolveSandboxEndpoint(ctx, sandbox)

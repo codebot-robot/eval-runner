@@ -41,6 +41,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/gitremote"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -55,7 +56,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
@@ -539,7 +539,7 @@ func (r *ComparisonReconciler) reactToDeniedOrErroredCommand(
 		return
 	}
 	owner, repo := parts[0], parts[1]
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	if err := ghClient.CreateCommentReaction(ctx, owner, repo, commentID, "confused"); err != nil {
 		logger.Info("failed to react with confused to denied or errored comment", "commentId", commentID, "err", err)
 	}
@@ -575,7 +575,7 @@ func (r *ComparisonReconciler) processPendingCommands(ctx context.Context, comp 
 	}
 
 	now := r.now()
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	ghClient, ghErr := r.getGitHubClient(ctx)
 	if ghErr != nil {
 		logger.Info("warning: failed to get github client while processing commands", "err", ghErr)
@@ -1028,7 +1028,7 @@ func (r *ComparisonReconciler) getReporter(ctx context.Context, comp *v1alpha1.C
 	}
 	rep, ok := f.(forge.Reporter)
 	if !ok {
-		log.FromContext(ctx).Info("reporting disabled: forge does not implement Reporter", "kind", f.Kind())
+		scoped.Log(ctx).Info("reporting disabled: forge does not implement Reporter", "kind", f.Kind())
 		return nil, repoRef, nil
 	}
 	return rep, repoRef, nil
@@ -1221,7 +1221,7 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 
 	manifest, err := r.loadManifest(ctx, candRun, baseRun)
 	if err != nil {
-		log.FromContext(ctx).V(1).Info("unable to load manifest for check run annotations", "error", err)
+		scoped.Log(ctx).V(1).Info("unable to load manifest for check run annotations", "error", err)
 		return nil
 	}
 	if manifest == nil || len(manifest.Evals) == 0 {
@@ -1251,7 +1251,7 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
 				prFiles, truncated, listErr := r.listPullRequestFiles(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
 				if listErr != nil {
-					log.FromContext(ctx).V(1).Info("unable to list PR files for annotations", "error", listErr)
+					scoped.Log(ctx).V(1).Info("unable to list PR files for annotations", "error", listErr)
 					r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: listErr.Error()})
 				} else {
 					files, _ := splitPullRequestFiles(prFiles)
@@ -1404,7 +1404,7 @@ func (r *ComparisonReconciler) postUnserviceableCommandNote(ctx context.Context,
 	}
 	rep, ok := f.(forge.Reporter)
 	if !ok {
-		log.FromContext(ctx).Info("cannot post unserviceable note: forge does not implement Reporter", "kind", f.Kind())
+		scoped.Log(ctx).Info("cannot post unserviceable note: forge does not implement Reporter", "kind", f.Kind())
 		return nil
 	}
 	crID := forge.ChangeRequestID(strconv.Itoa(comp.Spec.PullRequest.Number))
@@ -1514,7 +1514,7 @@ func (r *ComparisonReconciler) findComparisonsForRun(ctx context.Context, obj cl
 		client.InNamespace(run.Namespace),
 		client.MatchingFields{comparisonRunNameIndexField: run.Name},
 	); err != nil {
-		log.FromContext(ctx).Error(err, "failed to list comparisons referencing run", "run", run.Name, "namespace", run.Namespace)
+		scoped.Log(ctx).Error(err, "failed to list comparisons referencing run", "run", run.Name, "namespace", run.Namespace)
 		return requests
 	}
 
@@ -1644,7 +1644,7 @@ func (r *ComparisonReconciler) isRepeatableBatchRun(ctx context.Context, candida
 }
 
 func (r *ComparisonReconciler) findCompletedBaselineRun(ctx context.Context, namespace, repoURL, commit, model string, evals []string, window v1alpha1.SampleRange, options baselineReuseOptions) (*v1alpha1.Run, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	isEligible := func(run *v1alpha1.Run) bool {
 		if run == nil || run.Status.Phase != v1alpha1.RunPhaseCompleted || run.DeletionTimestamp != nil ||
 			run.Labels[LabelPR] != "" || strings.EqualFold(strings.TrimSpace(run.Annotations[discovery.AnnotationModelCacheMode]), "replay") {
@@ -1871,7 +1871,7 @@ func (r *ComparisonReconciler) ensureBatchRun(
 	batchIndex int,
 	reuseOptions baselineReuseOptions,
 ) (string, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 
 	var batchKey string
 	if role == RoleBaseline {
@@ -2313,7 +2313,7 @@ func (r *ComparisonReconciler) resolveAffinity(
 	comp *v1alpha1.Comparison,
 	candRun, baseRun *v1alpha1.Run,
 ) resolvedAffinity {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 
 	if comp.Spec.PullRequest == nil {
 		return resolvedAffinity{mode: r.effectiveAffinityMode()}
@@ -2426,7 +2426,7 @@ func (r *ComparisonReconciler) resolveAffinity(
 
 // Reconcile handles a reconciliation request for a Comparison.
 func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Request) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 
 	var comp v1alpha1.Comparison
 	if err := r.Get(ctx, req.NamespacedName, &comp); err != nil {
@@ -4693,7 +4693,7 @@ func (r *ComparisonReconciler) recordUnserviceableExtraSamples(
 	baselineRun, candidateRun *v1alpha1.Run,
 	noteReason, conditionReason, detailMsg string,
 ) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	delta := comp.Spec.ExtraSamples - comp.Status.ExtraSamplesApplied
 	hasPRCommentSource := false
 	for i := range comp.Status.HandledCommands {
@@ -4764,7 +4764,7 @@ func (r *ComparisonReconciler) completeInconclusiveArtifactsUnreadable(
 	batches []v1alpha1.ComparisonBatchStatus,
 	reason, message string,
 ) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	logger.Info("completing comparison as inconclusive due to unreadable artifacts", "comparison", comp.Name, "reason", reason, "message", message)
 
 	var compTime *metav1.Time

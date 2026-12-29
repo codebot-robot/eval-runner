@@ -33,7 +33,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
@@ -43,6 +42,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 )
 
@@ -1064,7 +1064,7 @@ func TestPrebuild_FailureFallsBackToStdoutTailWhenStderrEmpty(t *testing.T) {
 		logLines = append(logLines, prefix+" "+args)
 		logMu.Unlock()
 	}, funcr.Options{})
-	ctx := log.IntoContext(t.Context(), captureLogger)
+	ctx := scoped.WithLog(t.Context(), captureLogger)
 
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 	reconciler := &RunReconciler{

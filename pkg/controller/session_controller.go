@@ -34,12 +34,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 )
 
 const (
@@ -202,7 +202,7 @@ func (r *SessionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile advances a single non-terminal Session by creating immutable SessionMessage objects
 // in sequence, updating cumulative metrics, and finalizing the Session when a terminal condition is met.
 func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Request) (ctrl.Result, error) {
-	logger := log.FromContext(ctx).WithValues("session", request.NamespacedName)
+	logger := scoped.Log(ctx).WithValues("session", request.NamespacedName)
 
 	var session v1alpha1.Session
 	if err := r.uncachedReader().Get(ctx, request.NamespacedName, &session); err != nil {
