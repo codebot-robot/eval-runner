@@ -112,7 +112,7 @@ func main() {
 	bootstrapConfig, err := webhook.Resolve(nil, resolveOptions...)
 	if err != nil {
 		logger.Error(err, "configuration error")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	logger.Info("starting eval-runner-webhook", "version", version.String(), "listenAddr", bootstrapConfig.ListenAddr, "namespace", bootstrapConfig.Namespace)
@@ -120,13 +120,13 @@ func main() {
 	restConfig, err := config.GetConfig()
 	if err != nil {
 		logger.Error(err, "unable to get kubeconfig")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	k8sClient, err := client.New(restConfig, client.Options{Scheme: scheme})
 	if err != nil {
 		logger.Error(err, "unable to create kubernetes client")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	configMap, err := webhook.LoadClusterConfig(ctx, k8sClient, bootstrapConfig.Namespace, bootstrapConfig.ConfigMapName)
@@ -137,12 +137,12 @@ func main() {
 	cfg, err := webhook.Resolve(configMap, resolveOptions...)
 	if err != nil {
 		logger.Error(err, "configuration error")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 	runClient, err := newRunClient(cfg.RunServerURL, scheme)
 	if err != nil {
 		logger.Error(err, "unable to create sessionserver Run client")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 	if runClient != nil {
 		logger.Info("using dedicated sessionserver for Run storage", "url", cfg.RunServerURL)
@@ -178,7 +178,7 @@ func main() {
 		logger.Info("eval-runner-webhook listening", "listenAddr", cfg.ListenAddr, "namespace", cfg.Namespace, "configmap", cfg.ConfigMapName)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error(err, "HTTP server failed")
-			os.Exit(1)
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
 	}()
 

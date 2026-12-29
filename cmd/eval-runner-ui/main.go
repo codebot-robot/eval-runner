@@ -265,13 +265,13 @@ func main() {
 	restCfg, err := config.GetConfig()
 	if err != nil {
 		logger.Error(err, "unable to get kubeconfig")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	k8sClient, err := client.New(restCfg, client.Options{Scheme: scheme})
 	if err != nil {
 		logger.Error(err, "unable to create kubernetes client")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	cm, err := sinkconfig.LoadConfigMap(ctx, k8sClient, namespace, sinkconfig.DefaultConfigMapName)
@@ -281,7 +281,7 @@ func main() {
 	resolvedUIOptions, err := ui.ResolveOptions(cm, options.WithFlagSet(flag.CommandLine))
 	if err != nil {
 		logger.Error(err, "unable to resolve UI configuration")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 	if resolvedUIOptions.RunServerURL != "" {
 		logger.Info("using dedicated run server for Run reads and watches", "url", resolvedUIOptions.RunServerURL)
@@ -292,13 +292,13 @@ func main() {
 	readers, err := newUIReaders(ctx, restCfg, k8sClient, namespace, resolvedUIOptions.RunServerURL, scheme)
 	if err != nil {
 		logger.Error(err, "unable to initialize UI readers")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	go func() {
 		if err := readers.start(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Error(err, "informer cache failed")
-			os.Exit(1)
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
 	}()
 
@@ -314,7 +314,7 @@ func main() {
 		resolvedArtifactConfig, err = sinkconfig.Resolve(nil, options.WithFlagSet(flag.CommandLine))
 		if err != nil {
 			logger.Error(err, "unable to resolve artifact configuration")
-			os.Exit(1)
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
 	}
 
@@ -388,7 +388,7 @@ func main() {
 		logger.Info("eval-runner-ui listening", "listenAddr", listenAddr, "namespace", namespace)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error(err, "HTTP server failed")
-			os.Exit(1)
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
 	}()
 

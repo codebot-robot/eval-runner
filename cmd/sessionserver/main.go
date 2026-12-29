@@ -68,7 +68,7 @@ func main() {
 	resolvedArtifactConfig, err := sinkconfig.Resolve(nil, options.WithFlagSet(flag.CommandLine))
 	if err != nil {
 		logger.Error(err, "unable to resolve artifact storage configuration")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	store, err := sessionserver.OpenStore(sessionserver.StoreOptions{
@@ -77,7 +77,7 @@ func main() {
 	})
 	if err != nil {
 		logger.Error(err, "unable to open session store", "path", databasePath)
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 	defer func() {
 		if closeErr := store.Close(); closeErr != nil {
@@ -107,7 +107,7 @@ func main() {
 		logger.Info("sessionserver listening", "version", version.String(), "listenAddr", listenAddress, "db", databasePath)
 		if serveErr := httpServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			logger.Error(serveErr, "HTTP server failed")
-			os.Exit(1)
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
 	}()
 

@@ -215,8 +215,8 @@ func main() {
 
 	defer klog.Flush()
 	ctrl.SetLogger(klog.NewKlogr())
-	ctx := scoped.WithLog(ctrl.SetupSignalHandler(), scoped.Log(context.Background()).WithName("setup"))
-	setupLog := scoped.Log(ctx)
+	ctx := ctrl.SetupSignalHandler()
+	setupLog := scoped.Log(ctx).WithName("setup")
 	setupLog.Info("starting eval-runner controller", "version", version.String())
 
 	resolvedStartup, err := resolveStartupOptions(options.WithFlagSet(flag.CommandLine))

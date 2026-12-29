@@ -64,39 +64,39 @@ func main() {
 	listenAddress = strings.TrimSpace(listenAddress)
 	if err := registryportal.ValidateLoopbackListenAddress(listenAddress); err != nil {
 		logger.Error(err, "invalid --listen-addr", "listenAddr", listenAddress)
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	effectiveNamespace := registryportal.EffectiveNamespace(registryNamespace)
 	if errs := validation.IsDNS1123Label(effectiveNamespace); len(errs) > 0 {
 		logger.Error(errors.New(strings.Join(errs, "; ")), "invalid --registry-namespace", "registryNamespace", registryNamespace)
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	restConfig, err := config.GetConfig()
 	if err != nil {
 		logger.Error(err, "unable to load kubernetes config")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	clientset, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
 		logger.Error(err, "unable to create kubernetes clientset")
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	resolver := registryportal.NewKubernetesServiceResolver(clientset, effectiveNamespace)
 	go func() {
 		if syncErr := resolver.Start(ctx); syncErr != nil && !errors.Is(syncErr, context.Canceled) {
 			logger.Error(syncErr, "registry service informer failed to sync")
-			os.Exit(1)
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
 	}()
 
 	listener, err := net.Listen("tcp", listenAddress)
 	if err != nil {
 		logger.Error(err, "unable to listen", "listenAddr", listenAddress)
-		os.Exit(1)
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
 	handler := registryportal.NewPullProxyHandler(registryportal.PullProxyOptions{
@@ -125,7 +125,7 @@ func main() {
 	case serveErr := <-serverErrorChannel:
 		if serveErr != nil {
 			logger.Error(serveErr, "registry pull proxy server failed")
-			os.Exit(1)
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
 	case <-ctx.Done():
 		logger.Info("shutting down eval-runner-registry-proxy")
