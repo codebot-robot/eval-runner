@@ -17,13 +17,13 @@ package webhook
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 )
 
 // WorkItem represents a pre-validated event enqueued for asynchronous background processing.
@@ -155,7 +155,7 @@ func (wp *WorkerPool) workerLoop(id int) {
 	defer wp.wg.Done()
 	for item := range wp.queue {
 		if err := wp.ProcessItem(wp.ctx, item); err != nil {
-			log.Printf("[worker %d] error processing item: %v", id, err)
+			scoped.Log(wp.ctx).Error(err, "error processing work item", "worker", id)
 		}
 	}
 }
@@ -175,7 +175,7 @@ func (wp *WorkerPool) ProcessItem(ctx context.Context, item WorkItem) error {
 			return wp.ProcessPush(ctx, item.Push)
 		}
 	default:
-		log.Printf("worker: unsupported work item event %q", item.Event)
+		scoped.Log(ctx).Info("unsupported work item event", "event", item.Event)
 	}
 	return nil
 }
@@ -249,7 +249,7 @@ func (wp *WorkerPool) ProcessPush(ctx context.Context, item *PushWorkItem) error
 		if parsed, err := time.Parse(time.RFC3339, item.CommitTime); err == nil {
 			t = parsed
 		} else {
-			log.Printf("warning: invalid commit time %q in push item: %v", item.CommitTime, err)
+			scoped.Log(ctx).Error(err, "invalid commit time in push item", "commitTime", item.CommitTime)
 		}
 	}
 	ev := consumer.BranchAdvancedEvent{

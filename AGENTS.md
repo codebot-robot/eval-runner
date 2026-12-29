@@ -40,6 +40,11 @@ The code and its commit history must stand on their own; PR descriptions do not 
   - **Handle explicitly** when a specific error condition is expected and benign (for example, `errors.Is(err, os.ErrNotExist)` or `apierrors.IsNotFound(err)`).
 - Always place wrapped errors (`%w`) at the end of `fmt.Errorf` format strings, following Go style guidelines (for example, `fmt.Errorf("uploading artifact %q: %w", path, err)` rather than `fmt.Errorf("uploading artifact: %w (%s)", err, path)`).
 
+### Logging
+
+- Route logging through `pkg/scoped` (`scoped.Log(ctx)` / `scoped.WithLog(ctx, logger)`) rather than stdlib `log` or `zap`.
+- Prefer structured key-value pairs (`logger.Info("message", "key", value)`, `logger.Error(err, "message", "key", value)`) over `fmt`-formatted log strings.
+
 ### Go API
 
 - **Do not use variadic parameters as a substitute for optional single-value arguments.** When a function needs a new input, add an explicit parameter and update every call site so the compiler verifies each caller made a deliberate choice rather than silently inheriting a zero value.

@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -29,6 +28,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/github"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -117,7 +117,7 @@ func (s *Server) routes() {
 func writeResponse(w http.ResponseWriter, status int, body string) {
 	w.WriteHeader(status)
 	if _, err := w.Write([]byte(body)); err != nil {
-		log.Printf("error writing response: %v", err)
+		scoped.Log(context.Background()).Error(err, "error writing response")
 	}
 }
 
@@ -270,7 +270,7 @@ func (s *Server) getGitHubClient(ctx context.Context) (github.Client, error) {
 	var appSec corev1.Secret
 	if err := s.cfg.Client.Get(ctx, types.NamespacedName{Namespace: s.cfg.Namespace, Name: appName}, &appSec); err != nil {
 		if !apierrors.IsNotFound(err) {
-			log.Printf("warning: error reading secret %s: %v", appName, err)
+			scoped.Log(ctx).Error(err, "error reading github-app secret", "secret", appName)
 		}
 		return nil, fmt.Errorf("github-app secret %s/%s not found: %w", s.cfg.Namespace, appName, err)
 	}
@@ -440,9 +440,10 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. Load webhook secret
+	logger := scoped.Log(r.Context())
 	secret, err := s.getWebhookSecret(r.Context())
 	if err != nil {
-		log.Printf("webhook secret error: %v", err)
+		logger.Error(err, "webhook secret error")
 		http.Error(w, "Unauthorized: webhook secret unavailable", http.StatusUnauthorized)
 		return
 	}
@@ -489,7 +490,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 		// Check allow-list against target repository hosting the PR
 		if !IsRepositoryAllowed(targetRepoFullName, s.cfg.WebhookRepositories) {
-			log.Printf("ignoring event for repository %s: not in allow-list", targetRepoFullName)
+			logger.Info("ignoring event for repository not in allow-list", "repo", targetRepoFullName)
 			writeResponse(w, http.StatusOK, "ignored: repository not in allow-list\n")
 			return
 		}
@@ -497,7 +498,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		// Filter actions: opened, synchronize, reopened, closed
 		action := event.Action
 		if action != ActionOpened && action != ActionSynchronize && action != ActionReopened && action != ActionClosed {
-			log.Printf("ignoring pull_request action %q for %s #%d", action, targetRepoFullName, prNum)
+			logger.Info("ignoring pull_request action", "action", action, "repo", targetRepoFullName, "pr", prNum)
 			writeResponse(w, http.StatusOK, "ignored: action not actionable\n")
 			return
 		}
@@ -507,7 +508,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			if candRepoObj := event.PullRequest.Head.Repo; candRepoObj != nil {
 				candOwner, candName, err := ParseOwnerAndName(candRepoObj)
 				if err != nil {
-					log.Printf("ignoring invalid head repository in closed pull_request: %v", err)
+					logger.Error(err, "ignoring invalid head repository in closed pull_request")
 				} else {
 					candRepoFullName = fmt.Sprintf("%s/%s", candOwner, candName)
 				}
@@ -523,7 +524,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 				},
 			}
 			if !s.worker.Enqueue(item) {
-				log.Printf("warning: worker queue full, dropping pull_request event delivery %s", deliveryID)
+				logger.Info("worker queue full, dropping pull_request event", "deliveryID", deliveryID)
 				http.Error(w, "worker queue full", http.StatusServiceUnavailable)
 				return
 			}
@@ -532,7 +533,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if !s.cfg.PullRequestsEnabled(targetRepoFullName) {
-			log.Printf("ignoring pull_request action %q for %s #%d: pull requests disabled", action, targetRepoFullName, prNum)
+			logger.Info("ignoring pull_request action; pull requests disabled", "action", action, "repo", targetRepoFullName, "pr", prNum)
 			writeResponse(w, http.StatusOK, "ignored: pull requests disabled for repository\n")
 			return
 		}
@@ -607,7 +608,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			},
 		}
 		if !s.worker.Enqueue(item) {
-			log.Printf("warning: worker queue full, dropping pull_request event delivery %s", deliveryID)
+			logger.Info("worker queue full, dropping pull_request event", "deliveryID", deliveryID)
 			http.Error(w, "worker queue full", http.StatusServiceUnavailable)
 			return
 		}
@@ -630,7 +631,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 		// Check allow-list
 		if !IsRepositoryAllowed(repoFullName, s.cfg.WebhookRepositories) {
-			log.Printf("ignoring event for repository %s: not in allow-list", repoFullName)
+			logger.Info("ignoring event for repository not in allow-list", "repo", repoFullName)
 			writeResponse(w, http.StatusOK, "ignored: repository not in allow-list\n")
 			return
 		}
@@ -642,7 +643,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		expectedRef := fmt.Sprintf("refs/heads/%s", defaultBranch)
 		if event.Ref != expectedRef && event.Ref != defaultBranch {
-			log.Printf("ignoring push to non-default branch %q (default: %q)", event.Ref, expectedRef)
+			logger.Info("ignoring push to non-default branch", "ref", event.Ref, "defaultRef", expectedRef)
 			writeResponse(w, http.StatusOK, "ignored: push to non-default branch\n")
 			return
 		}
@@ -668,7 +669,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		if event.HeadCommit != nil && event.HeadCommit.Timestamp != "" {
 			t, err := time.Parse(time.RFC3339, event.HeadCommit.Timestamp)
 			if err != nil {
-				log.Printf("ignoring unparseable head_commit timestamp %q: %v", event.HeadCommit.Timestamp, err)
+				logger.Error(err, "ignoring unparseable head_commit timestamp", "timestamp", event.HeadCommit.Timestamp)
 			} else {
 				commitTime = t.UTC().Format(time.RFC3339)
 			}
@@ -685,7 +686,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			},
 		}
 		if !s.worker.Enqueue(item) {
-			log.Printf("warning: worker queue full, dropping push event delivery %s", deliveryID)
+			logger.Info("worker queue full, dropping push event", "deliveryID", deliveryID)
 			http.Error(w, "worker queue full", http.StatusServiceUnavailable)
 			return
 		}
@@ -699,12 +700,13 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		s.handleCheckRunEvent(w, r, payload, deliveryID)
 
 	default:
-		log.Printf("ignoring unhandled event type %q", eventType)
+		logger.Info("ignoring unhandled event type", "eventType", eventType)
 		writeResponse(w, http.StatusOK, "ignored: event type not handled\n")
 	}
 }
 
 func (s *Server) handleIssueCommentEvent(w http.ResponseWriter, r *http.Request, payload []byte, deliveryID string) {
+	logger := scoped.Log(r.Context())
 	var event GitHubIssueCommentEvent
 	if err := json.Unmarshal(payload, &event); err != nil {
 		http.Error(w, fmt.Sprintf("Malformed JSON payload: %v", err), http.StatusBadRequest)
@@ -712,13 +714,13 @@ func (s *Server) handleIssueCommentEvent(w http.ResponseWriter, r *http.Request,
 	}
 
 	if event.Action != ActionCreated {
-		log.Printf("ignoring issue_comment action %q for delivery %s", event.Action, deliveryID)
+		logger.Info("ignoring issue_comment action", "action", event.Action, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: action not actionable\n")
 		return
 	}
 
 	if event.Issue.PullRequest == nil {
-		log.Printf("ignoring issue_comment on issue #%d for delivery %s: not a pull request", event.Issue.Number, deliveryID)
+		logger.Info("ignoring issue_comment: not a pull request", "issue", event.Issue.Number, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: not a pull request\n")
 		return
 	}
@@ -730,14 +732,14 @@ func (s *Server) handleIssueCommentEvent(w http.ResponseWriter, r *http.Request,
 	}
 	repoFullName := fmt.Sprintf("%s/%s", repoOwner, repoName)
 	if !IsRepositoryAllowed(repoFullName, s.cfg.WebhookRepositories) {
-		log.Printf("ignoring issue_comment event for repository %s (delivery %s): not in allow-list", repoFullName, deliveryID)
+		logger.Info("ignoring issue_comment for repository not in allow-list", "repo", repoFullName, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: repository not in allow-list\n")
 		return
 	}
 
 	n, ok := ParseEvalMoreCommand(event.Comment.Body, s.cfg.DefaultMaxSamplesPerEval)
 	if !ok {
-		log.Printf("ignoring issue_comment on PR #%d (delivery %s): no supported command", event.Issue.Number, deliveryID)
+		logger.Info("ignoring issue_comment: no supported command", "pr", event.Issue.Number, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: no supported command\n")
 		return
 	}
@@ -748,13 +750,13 @@ func (s *Server) handleIssueCommentEvent(w http.ResponseWriter, r *http.Request,
 	}
 
 	if !IsValidGitHubLogin(author) {
-		log.Printf("ignoring issue_comment from invalid author login %q on PR #%d (delivery %s)", author, event.Issue.Number, deliveryID)
+		logger.Info("ignoring issue_comment from invalid author login", "author", author, "pr", event.Issue.Number, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: invalid author login\n")
 		return
 	}
 
 	if strings.EqualFold(event.Comment.User.Type, "Bot") || strings.EqualFold(event.Sender.Type, "Bot") {
-		log.Printf("ignoring issue_comment from bot %q on PR #%d (delivery %s)", author, event.Issue.Number, deliveryID)
+		logger.Info("ignoring issue_comment from bot", "author", author, "pr", event.Issue.Number, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: bot comment\n")
 		return
 	}
@@ -822,17 +824,17 @@ func (s *Server) handleIssueCommentEvent(w http.ResponseWriter, r *http.Request,
 
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			log.Printf("comparison for %s PR #%d not found", repoFullName, prNum)
+			logger.Info("comparison not found for pull request", "repo", repoFullName, "pr", prNum)
 			writeResponse(w, http.StatusOK, "ignored: comparison not found\n")
 			return
 		}
-		log.Printf("error updating comparison for %s PR #%d: %v", repoFullName, prNum, err)
+		logger.Error(err, "error updating comparison", "repo", repoFullName, "pr", prNum)
 		http.Error(w, fmt.Sprintf("Failed to update comparison: %v", err), http.StatusInternalServerError)
 		return
 	}
 
 	if alreadyHandled {
-		log.Printf("comment %d on PR #%d already handled (delivery %s)", event.Comment.ID, prNum, deliveryID)
+		logger.Info("comment already handled", "commentID", event.Comment.ID, "pr", prNum, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ok: comment already handled\n")
 		return
 	}
@@ -842,21 +844,22 @@ func (s *Server) handleIssueCommentEvent(w http.ResponseWriter, r *http.Request,
 		if comp != nil {
 			compName = comp.Name
 		}
-		log.Printf("pending commands queue full on Comparison %s/%s for PR #%d; dropping command %d (delivery %s)", s.cfg.Namespace, compName, prNum, event.Comment.ID, deliveryID)
+		logger.Info("pending commands queue full; dropping command", "namespace", s.cfg.Namespace, "comparison", compName, "pr", prNum, "commentID", event.Comment.ID, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: pending commands queue full\n")
 		return
 	}
 
-	log.Printf("successfully recorded /eval more %d on PR #%d for delivery %s", n, prNum, deliveryID)
+	logger.Info("recorded /eval more command", "requested", n, "pr", prNum, "deliveryID", deliveryID)
 	writeResponse(w, http.StatusOK, "ok: pending command recorded\n")
 }
 
 func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, payload []byte, deliveryID string) {
 	ctx := r.Context()
+	logger := scoped.Log(ctx)
 
 	// 1. Idempotency on GitHub redelivery (X-GitHub-Delivery id remembered for 24h)
 	if s.isDeliverySeen(deliveryID) {
-		log.Printf("redelivery %s already processed; ignoring", deliveryID)
+		logger.Info("redelivery already processed; ignoring", "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ok: delivery already processed\n")
 		return
 	}
@@ -870,7 +873,7 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 
 	// 3. Action filter: only "requested_action"
 	if event.Action != ActionRequestedAction {
-		log.Printf("ignoring check_run action %q for delivery %s", event.Action, deliveryID)
+		logger.Info("ignoring check_run action", "action", event.Action, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: action not actionable\n")
 		return
 	}
@@ -895,7 +898,7 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 		cmdString = "rerun candidate"
 		requestedSamples = 0
 	default:
-		log.Printf("unknown action identifier %q for delivery %s", actionID, deliveryID)
+		logger.Info("unknown action identifier", "actionID", actionID, "deliveryID", deliveryID)
 		http.Error(w, fmt.Sprintf("unknown action identifier: %s", actionID), http.StatusBadRequest)
 		return
 	}
@@ -903,7 +906,7 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 	// 5. Validate sender (not empty or bot)
 	sender := strings.TrimSpace(event.Sender.Login)
 	if sender == "" || strings.HasSuffix(strings.ToLower(sender), "[bot]") || strings.EqualFold(event.Sender.Type, "Bot") || !IsValidGitHubLogin(sender) {
-		log.Printf("rejecting check_run action from invalid/bot sender %q (type %q) for delivery %s", sender, event.Sender.Type, deliveryID)
+		logger.Info("rejecting check_run action from invalid or bot sender", "sender", sender, "senderType", event.Sender.Type, "deliveryID", deliveryID)
 		http.Error(w, "Forbidden: bot or empty sender", http.StatusForbidden)
 		return
 	}
@@ -916,7 +919,7 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 	}
 	repoFullName := fmt.Sprintf("%s/%s", owner, repo)
 	if !IsRepositoryAllowed(repoFullName, s.cfg.WebhookRepositories) {
-		log.Printf("ignoring check_run event for repository %s (delivery %s): not in allow-list", repoFullName, deliveryID)
+		logger.Info("ignoring check_run for repository not in allow-list", "repo", repoFullName, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: repository not in allow-list\n")
 		return
 	}
@@ -928,7 +931,7 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 		return
 	}
 	if err := ValidateCommitSHA(headSHA); err != nil {
-		log.Printf("invalid commit SHA %q in check_run: %v", headSHA, err)
+		logger.Error(err, "invalid commit SHA in check_run", "headSHA", headSHA)
 		http.Error(w, fmt.Sprintf("invalid commit SHA in check_run: %v", err), http.StatusBadRequest)
 		return
 	}
@@ -936,12 +939,12 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 	// 8. Resolve Comparison from check_run.head_sha + repository before checking permissions
 	comp, err := s.findComparisonForHeadSHA(ctx, repoFullName, headSHA)
 	if err != nil {
-		log.Printf("failed to find comparison for head SHA %s on repo %s: %v", headSHA, repoFullName, err)
+		logger.Error(err, "failed to find comparison for head SHA", "headSHA", headSHA, "repo", repoFullName)
 		http.Error(w, fmt.Sprintf("failed to resolve comparison: %v", err), http.StatusInternalServerError)
 		return
 	}
 	if comp == nil {
-		log.Printf("no comparison found for head SHA %s on repo %s (delivery %s)", headSHA, repoFullName, deliveryID)
+		logger.Info("no comparison found for head SHA", "headSHA", headSHA, "repo", repoFullName, "deliveryID", deliveryID)
 		http.Error(w, "Comparison not found", http.StatusNotFound)
 		return
 	}
@@ -949,12 +952,12 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 	// 9. Check sender has write access to repository (collaborators/{user}/permission >= write, cached)
 	hasWrite, err := s.checkCollaboratorWriteAccess(ctx, owner, repo, sender)
 	if err != nil {
-		log.Printf("failed to check collaborator permission for %s on %s: %v", sender, repoFullName, err)
+		logger.Error(err, "failed to check collaborator permission", "sender", sender, "repo", repoFullName)
 		http.Error(w, fmt.Sprintf("failed to check collaborator permission: %v", err), http.StatusInternalServerError)
 		return
 	}
 	if !hasWrite {
-		log.Printf("sender %s lacks write access to %s; rejecting check_run action %s (delivery %s)", sender, repoFullName, actionID, deliveryID)
+		logger.Info("sender lacks write access; rejecting check_run action", "sender", sender, "repo", repoFullName, "actionID", actionID, "deliveryID", deliveryID)
 		http.Error(w, "Forbidden: sender lacks write access to repository", http.StatusForbidden)
 		return
 	}
@@ -1003,20 +1006,20 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 	})
 
 	if err != nil {
-		log.Printf("failed to update pendingCommands on comparison %s/%s: %v", comp.Namespace, comp.Name, err)
+		logger.Error(err, "failed to update pendingCommands on comparison", "namespace", comp.Namespace, "comparison", comp.Name)
 		http.Error(w, fmt.Sprintf("failed to update comparison: %v", err), http.StatusInternalServerError)
 		return
 	}
 
 	if alreadyRecorded {
 		s.rememberDelivery(deliveryID)
-		log.Printf("check_run action %s already recorded on Comparison %s/%s (delivery %s)", actionID, comp.Namespace, comp.Name, deliveryID)
+		logger.Info("check_run action already recorded on comparison", "actionID", actionID, "namespace", comp.Namespace, "comparison", comp.Name, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ok: already recorded\n")
 		return
 	}
 
 	if queueFull {
-		log.Printf("pendingCommands queue is full on Comparison %s/%s; dropping check_run action %s (delivery %s)", comp.Namespace, comp.Name, actionID, deliveryID)
+		logger.Info("pendingCommands queue is full; dropping check_run action", "namespace", comp.Namespace, "comparison", comp.Name, "actionID", actionID, "deliveryID", deliveryID)
 		writeResponse(w, http.StatusOK, "ok: queue full\n")
 		return
 	}
@@ -1027,7 +1030,7 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 	// 11. Reply by updating check run to in_progress with "requested by @user"
 	ghClient, err := s.getGitHubClient(ctx)
 	if err != nil {
-		log.Printf("warning: could not get github client to update check run: %v", err)
+		logger.Error(err, "could not get github client to update check run")
 	} else if event.CheckRun.ID != 0 {
 		updateState := github.CheckRunState{
 			Name:       event.CheckRun.Name,
@@ -1037,11 +1040,11 @@ func (s *Server) handleCheckRunEvent(w http.ResponseWriter, r *http.Request, pay
 			Summary:    fmt.Sprintf("requested by @%s", sender),
 		}
 		if updateErr := ghClient.UpdateCheckRun(ctx, owner, repo, event.CheckRun.ID, updateState); updateErr != nil {
-			log.Printf("warning: failed to update check run %d to in_progress: %v", event.CheckRun.ID, updateErr)
+			logger.Error(updateErr, "failed to update check run to in_progress", "checkRunID", event.CheckRun.ID)
 		}
 	}
 
-	log.Printf("successfully recorded check_run action %s (%q) on Comparison %s/%s for delivery %s", actionID, cmdString, comp.Namespace, comp.Name, deliveryID)
+	logger.Info("recorded check_run action on comparison", "actionID", actionID, "command", cmdString, "namespace", comp.Namespace, "comparison", comp.Name, "deliveryID", deliveryID)
 	writeResponse(w, http.StatusOK, "ok\n")
 }
 

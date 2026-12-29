@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"path/filepath"
 	"strings"
 	"time"
@@ -28,6 +27,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
 
@@ -311,6 +311,7 @@ func (s *Store) BackfillRunSummariesFromSink(ctx context.Context, sink artifacts
 		return 0, nil
 	}
 
+	logger := scoped.Log(ctx)
 	snapshotSuffix := "/" + artifacts.RunSnapshotFilename
 	fallbackNow := s.now().Truncate(time.Second)
 	upserted := 0
@@ -330,27 +331,27 @@ func (s *Store) BackfillRunSummariesFromSink(ctx context.Context, sink artifacts
 			if errors.Is(loadErr, context.Canceled) || errors.Is(loadErr, context.DeadlineExceeded) || ctx.Err() != nil {
 				return upserted, loadErr
 			}
-			log.Printf("sessionserver: skipping unreadable run snapshot %q: %v", path, loadErr)
+			logger.Error(loadErr, "skipping unreadable run snapshot", "path", path)
 			continue
 		}
 		var header struct {
 			Kind string `json:"kind"`
 		}
 		if unmarshalErr := json.Unmarshal(data, &header); unmarshalErr != nil {
-			log.Printf("sessionserver: skipping invalid run snapshot %q: %v", path, unmarshalErr)
+			logger.Error(unmarshalErr, "skipping invalid run snapshot", "path", path)
 			continue
 		}
 		if header.Kind != "" && header.Kind != KindRun {
-			log.Printf("sessionserver: skipping invalid run snapshot %q: unexpected kind %q", path, header.Kind)
+			logger.Info("skipping invalid run snapshot with unexpected kind", "path", path, "kind", header.Kind)
 			continue
 		}
 		var run protov1alpha1.Run
 		if unmarshalErr := json.Unmarshal(data, &run); unmarshalErr != nil {
-			log.Printf("sessionserver: skipping invalid run snapshot %q: %v", path, unmarshalErr)
+			logger.Error(unmarshalErr, "skipping invalid run snapshot", "path", path)
 			continue
 		}
 		if strings.TrimSpace(run.GetMetadata().GetName()) == "" {
-			log.Printf("sessionserver: skipping invalid run snapshot %q: missing name", path)
+			logger.Info("skipping invalid run snapshot with missing name", "path", path)
 			continue
 		}
 		updatedAt, hasTimestamp := snapshotUpdatedAt(&run, fallbackNow)

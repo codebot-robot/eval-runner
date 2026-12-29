@@ -19,7 +19,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +26,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/forge"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -94,11 +94,11 @@ func (c *Consumer) UpdateConfig(cfg Config) {
 	c.cfg = cfg
 }
 
-func (c *Consumer) logNoModelOnce() {
+func (c *Consumer) logNoModelOnce(ctx context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.defaultModelLogged {
-		log.Printf("consumer: defaultModel is unset; skipping Run and Comparison creation")
+		scoped.Log(ctx).Info("defaultModel is unset; skipping Run and Comparison creation")
 		c.defaultModelLogged = true
 	}
 }
@@ -117,7 +117,7 @@ func (c *Consumer) ConsumeEvent(ctx context.Context, ev Event) error {
 	case BranchAdvancedEvent:
 		models := c.resolvedModels(cfg, e.Repo)
 		if len(models) == 0 {
-			c.logNoModelOnce()
+			c.logNoModelOnce(ctx)
 			return nil
 		}
 		return c.processBranchAdvanced(ctx, cfg, e, models)
@@ -128,7 +128,7 @@ func (c *Consumer) ConsumeEvent(ctx context.Context, ev Event) error {
 		}
 		model := c.primaryModel(cfg, e.Repo)
 		if model == "" {
-			c.logNoModelOnce()
+			c.logNoModelOnce(ctx)
 			return nil
 		}
 		return c.processChangeOpenedOrUpdated(ctx, cfg, e.Repo, e.Change, e.CandidateCloneURL, e.BaselineCloneURL, model)
@@ -139,7 +139,7 @@ func (c *Consumer) ConsumeEvent(ctx context.Context, ev Event) error {
 		}
 		model := c.primaryModel(cfg, e.Repo)
 		if model == "" {
-			c.logNoModelOnce()
+			c.logNoModelOnce(ctx)
 			return nil
 		}
 		return c.processChangeOpenedOrUpdated(ctx, cfg, e.Repo, e.Change, e.CandidateCloneURL, e.BaselineCloneURL, model)
@@ -149,7 +149,7 @@ func (c *Consumer) ConsumeEvent(ctx context.Context, ev Event) error {
 		return c.processChangeClosed(ctx, cfg, e.Repo, e.Change)
 
 	default:
-		log.Printf("consumer: unsupported event kind %q", ev.EventKind())
+		scoped.Log(ctx).Info("unsupported forge event kind", "eventKind", ev.EventKind())
 		return nil
 	}
 }
@@ -326,8 +326,8 @@ func (c *Consumer) processBranchAdvanced(ctx context.Context, cfg Config, ev Bra
 		}
 		runNames[i] = baseRunName
 
-		log.Printf("consumer: successfully reconciled push baseline run %s/%s for commit %s (branch %s, model %s)",
-			cfg.Namespace, baseRunName, ev.NewSHA, branch, model)
+		scoped.Log(ctx).Info("reconciled push baseline run",
+			"namespace", cfg.Namespace, "run", baseRunName, "commit", ev.NewSHA, "branch", branch, "model", model)
 	}
 
 	if len(models) > 1 && c.compareModelsEnabled(cfg, ev.Repo) {
@@ -379,8 +379,8 @@ func (c *Consumer) reconcileModelComparisons(
 		if err := c.CreateOrUpdateComparison(ctx, comparison); err != nil {
 			return fmt.Errorf("failed to reconcile model comparison %s/%s: %w", cfg.Namespace, comparisonName, err)
 		}
-		log.Printf("consumer: successfully reconciled model comparison %s/%s for commit %s (baseline %s vs candidate %s)",
-			cfg.Namespace, comparisonName, commitSHA, primaryModel, candidateModel)
+		scoped.Log(ctx).Info("reconciled model comparison",
+			"namespace", cfg.Namespace, "comparison", comparisonName, "commit", commitSHA, "baselineModel", primaryModel, "candidateModel", candidateModel)
 	}
 	return nil
 }
@@ -525,14 +525,15 @@ func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config,
 	}
 
 	// 2. Baseline Run with Cache Reuse
+	logger := scoped.Log(ctx)
 	baselineRunName, err := c.FindCompletedBaselineRun(ctx, cfg.Namespace, baseSHA, baseCloneURL, model, baseRepo, cfg.IsMultiRepo)
 	if err != nil {
-		log.Printf("warning: error checking baseline cache for commit %s: %v", baseSHA, err)
+		logger.Error(err, "error checking baseline cache", "commit", baseSHA)
 	}
 
 	if baselineRunName != "" {
-		log.Printf("consumer: reusing completed baseline run %s/%s for base commit %s (model %s)",
-			cfg.Namespace, baselineRunName, baseSHA, model)
+		logger.Info("reusing completed baseline run",
+			"namespace", cfg.Namespace, "run", baselineRunName, "baseCommit", baseSHA, "model", model)
 	} else {
 		baselineRunName = defaultBaseRunName
 		baseRun := &v1alpha1.Run{
@@ -598,8 +599,8 @@ func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config,
 		return fmt.Errorf("failed to create/update comparison %s/%s: %w", cfg.Namespace, compName, err)
 	}
 
-	log.Printf("consumer: successfully reconciled PR #%d: candidate=%s, baseline=%s, comparison=%s",
-		prNum, candRunName, baselineRunName, compName)
+	logger.Info("reconciled pull request",
+		"pr", prNum, "candidate", candRunName, "baseline", baselineRunName, "comparison", compName)
 	return nil
 }
 
@@ -682,7 +683,7 @@ func (c *Consumer) processChangeClosed(ctx context.Context, cfg Config, repo for
 
 		// Keep any Run referenced by a retained Comparison as candidate or baseline
 		if referencedRuns[run.Name] {
-			log.Printf("consumer: preserving seed run %s/%s: referenced by comparison", run.Namespace, run.Name)
+			scoped.Log(ctx).Info("preserving seed run referenced by comparison", "namespace", run.Namespace, "run", run.Name)
 			continue
 		}
 
@@ -694,7 +695,7 @@ func (c *Consumer) processChangeClosed(ctx context.Context, cfg Config, repo for
 			}
 		}
 		if ownedBySurvivingComp {
-			log.Printf("consumer: preserving seed run %s/%s: carries owner reference to surviving comparison", run.Namespace, run.Name)
+			scoped.Log(ctx).Info("preserving seed run with owner reference to surviving comparison", "namespace", run.Namespace, "run", run.Name)
 			continue
 		}
 
@@ -704,7 +705,8 @@ func (c *Consumer) processChangeClosed(ctx context.Context, cfg Config, repo for
 		deletedRuns++
 	}
 
-	log.Printf("consumer: closed PR #%d for %s: labeled %d comparison(s) as %s and deleted %d orphaned seed run(s)", prNum, targetRepo, len(compList), targetState, deletedRuns)
+	scoped.Log(ctx).Info("closed pull request",
+		"pr", prNum, "repo", targetRepo, "comparisons", len(compList), "state", targetState, "deletedRuns", deletedRuns)
 	return nil
 }
 

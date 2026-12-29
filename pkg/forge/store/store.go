@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/pkg/forge"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -98,7 +98,7 @@ func OpenWithOptions(opts StoreOptions) (*Store, error) {
 	db, err := bolt.Open(opts.Path, 0600, boltOpts)
 	if err != nil {
 		if moveErr := moveCorruptedAside(opts.Path, err.Error()); moveErr != nil {
-			log.Printf("warning: failed to move corrupted database aside: %v", moveErr)
+			scoped.Log(context.Background()).Error(moveErr, "failed to move corrupted database aside", "path", opts.Path)
 			return nil, fmt.Errorf("failed to move corrupted database aside: %w", moveErr)
 		}
 		db, err = bolt.Open(opts.Path, 0600, boltOpts)
@@ -152,7 +152,7 @@ func validateAndSanitizeDBFile(path string) error {
 	}
 	defer func() {
 		if closeErr := f.Close(); closeErr != nil {
-			log.Printf("warning: error closing file %s: %v", path, closeErr)
+			scoped.Log(context.Background()).Error(closeErr, "error closing file", "path", path)
 		}
 	}()
 
@@ -232,7 +232,8 @@ func validateAndSanitizeDBFile(path string) error {
 
 func moveCorruptedAside(path, reason string) error {
 	backupPath := fmt.Sprintf("%s.corrupted.%s", path, time.Now().UTC().Format("20060102T150405Z"))
-	log.Printf("warning: forge database at %s is corrupted (%s); moving aside to %s and starting fresh", path, reason, backupPath)
+	scoped.Log(context.Background()).Info("forge database is corrupted; moving aside and starting fresh",
+		"path", path, "reason", reason, "backupPath", backupPath)
 	return os.Rename(path, backupPath)
 }
 

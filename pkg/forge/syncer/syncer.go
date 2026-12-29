@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"sort"
 	"strconv"
@@ -31,6 +30,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/gitremote"
 	"github.com/gke-labs/eval-runner/pkg/forge/store"
 	gh "github.com/gke-labs/eval-runner/pkg/github"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/go-git/go-git/v5/plumbing"
 )
 
@@ -174,14 +174,14 @@ func (s *Syncer) SetLogger(l func(format string, args ...any)) {
 	s.logger = l
 }
 
-func (s *Syncer) log(format string, args ...any) {
+func (s *Syncer) log(ctx context.Context, format string, args ...any) {
 	s.mu.RLock()
 	logger := s.logger
 	s.mu.RUnlock()
 	if logger != nil {
 		logger(format, args...)
 	} else {
-		log.Printf(format, args...)
+		scoped.Log(ctx).WithCallDepth(1).Info(fmt.Sprintf(format, args...))
 	}
 }
 
@@ -358,7 +358,7 @@ func (s *Syncer) runRepoLoop(ctx context.Context, rl *repoLoop) {
 	// Initial sync run immediately
 	if err := s.SyncRepo(ctx, rl.ref); err != nil {
 		if !errors.Is(err, context.Canceled) {
-			s.log("initial sync failed for %s: %v", rl.ref.String(), err)
+			s.log(ctx, "initial sync failed for %s: %v", rl.ref.String(), err)
 		}
 	}
 
@@ -382,7 +382,7 @@ func (s *Syncer) runRepoLoop(ctx context.Context, rl *repoLoop) {
 		case <-timer.C:
 			if err := s.SyncRepo(ctx, rl.ref); err != nil {
 				if !errors.Is(err, context.Canceled) {
-					s.log("poll tick failed for %s: %v", rl.ref.String(), err)
+					s.log(ctx, "poll tick failed for %s: %v", rl.ref.String(), err)
 				}
 			}
 			curSnap := s.snapshotConfig()
@@ -432,7 +432,7 @@ func recordError(ref forge.RepoRef, phase string) {
 	ErrorsTotal.WithLabelValues(ref.String(), phase).Inc()
 }
 
-func (s *Syncer) checkRateLimit(ref forge.RepoRef, f forge.Forge, snap syncerConfigSnapshot) bool {
+func (s *Syncer) checkRateLimit(ctx context.Context, ref forge.RepoRef, f forge.Forge, snap syncerConfigSnapshot) bool {
 	if crfs, ok := f.(interface{ Client() *gh.HTTPClient }); ok && crfs.Client() != nil {
 		crfs.Client().SetRateFloorPercent(snap.rateFloorPercent)
 	}
@@ -464,15 +464,15 @@ func (s *Syncer) checkRateLimit(ref forge.RepoRef, f forge.Forge, snap syncerCon
 	if isBelow && !wasSuppressed {
 		s.suppressed[rKey] = true
 		s.mu.Unlock()
-		s.log("forge rate limit budget floor reached for %s: %d remaining <= %d floor of %d; suppressing API calls until reset at %s", ref.String(), rl.Remaining, floor, rl.Limit, rl.Reset.Format(time.RFC3339))
+		s.log(ctx, "forge rate limit budget floor reached for %s: %d remaining <= %d floor of %d; suppressing API calls until reset at %s", ref.String(), rl.Remaining, floor, rl.Limit, rl.Reset.Format(time.RFC3339))
 		return false
 	} else if !isBelow && wasSuppressed {
 		s.suppressed[rKey] = false
 		s.mu.Unlock()
 		if rl.Remaining > floor {
-			s.log("forge rate limit budget recovered for %s: %d remaining > %d floor of %d; resuming API calls", ref.String(), rl.Remaining, floor, rl.Limit)
+			s.log(ctx, "forge rate limit budget recovered for %s: %d remaining > %d floor of %d; resuming API calls", ref.String(), rl.Remaining, floor, rl.Limit)
 		} else {
-			s.log("forge rate limit budget recovered for %s: window reset passed at %s; resuming API calls", ref.String(), rl.Reset.Format(time.RFC3339))
+			s.log(ctx, "forge rate limit budget recovered for %s: window reset passed at %s; resuming API calls", ref.String(), rl.Reset.Format(time.RFC3339))
 		}
 		return true
 	}
@@ -605,7 +605,7 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 		}
 
 		// Rate budget floor check
-		if !s.checkRateLimit(ref, f, snap) {
+		if !s.checkRateLimit(ctx, ref, f, snap) {
 			return nil
 		}
 
@@ -614,7 +614,7 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 	}
 
 	// Full reconcile tick (seeding tick or periodic reconcile)
-	if !s.checkRateLimit(ref, f, snap) {
+	if !s.checkRateLimit(ctx, ref, f, snap) {
 		return nil
 	}
 
@@ -1022,7 +1022,7 @@ func (s *Syncer) refreshOpenPRs(
 				commit, commitErr := s.fetchCommitIfUnknown(ctx, f, ref, cr.Head.SHA)
 				if commitErr != nil {
 					recordError(ref, "fetch_commit")
-					s.log("syncer: failed to fetch commit %s for PR #%d in %s: %v", cr.Head.SHA, cr.Number, ref.String(), commitErr)
+					s.log(ctx, "syncer: failed to fetch commit %s for PR #%d in %s: %v", cr.Head.SHA, cr.Number, ref.String(), commitErr)
 				} else if commit != nil {
 					refreshedCommits = append(refreshedCommits, commit)
 				}
@@ -1184,7 +1184,7 @@ func (s *Syncer) syncFullReconcile(
 			l, err := finder.LivePRNumbers(ctx, ref)
 			if err != nil {
 				recordError(ref, "live_prs")
-				s.log("syncer: failed to list live PR numbers for %s: %v", ref.String(), err)
+				s.log(ctx, "syncer: failed to list live PR numbers for %s: %v", ref.String(), err)
 			} else {
 				livePRs = l
 			}
@@ -1213,7 +1213,7 @@ func (s *Syncer) syncFullReconcile(
 							fetched, err := prGetter.PullRequest(ctx, ref, num)
 							if err != nil {
 								recordError(ref, "fetch_pr")
-								s.log("syncer: failed to fetch PR #%d for %s: %v", num, ref.String(), err)
+								s.log(ctx, "syncer: failed to fetch PR #%d for %s: %v", num, ref.String(), err)
 							} else if fetched != nil {
 								cr = fetched
 							}
@@ -1256,7 +1256,7 @@ func (s *Syncer) syncFullReconcile(
 					fetched, err := prGetter.PullRequest(ctx, ref, num)
 					if err != nil {
 						recordError(ref, "fetch_pr")
-						s.log("syncer: failed to fetch PR #%d for %s: %v", num, ref.String(), err)
+						s.log(ctx, "syncer: failed to fetch PR #%d for %s: %v", num, ref.String(), err)
 					} else if fetched != nil {
 						cr = fetched
 					}
@@ -1293,7 +1293,7 @@ func (s *Syncer) syncFullReconcile(
 						fetched, err := prGetter.PullRequest(ctx, ref, num)
 						if err != nil {
 							recordError(ref, "fetch_pr")
-							s.log("syncer: failed to fetch PR #%d for %s: %v", num, ref.String(), err)
+							s.log(ctx, "syncer: failed to fetch PR #%d for %s: %v", num, ref.String(), err)
 						} else if fetched != nil {
 							allCRs = append(allCRs, *fetched)
 						}
