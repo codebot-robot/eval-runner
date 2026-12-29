@@ -1510,7 +1510,7 @@ func (r *RunReconciler) reconcileEvalSetMocks(
 			if !createMissing {
 				return fmt.Sprintf("companion mock %q sandbox missing", mock.Name), false, nil, nil
 			}
-			desiredMock, buildErr := discovery.BuildEvalSetMockSandbox(ownerSandbox, evalSet.Name, mock, resolvedMockImages[mock.Name], r.InstanceID)
+			desiredMock, buildErr := discovery.BuildEvalSetMockSandbox(ownerSandbox, evalSet.Name, mock, resolvedMockImages[mock.Name], r.InstanceID, r.ServicePortalClient != nil)
 			if buildErr != nil {
 				return fmt.Sprintf("failed to build companion mock %q sandbox: %v", mock.Name, buildErr), false, nil, nil
 			}

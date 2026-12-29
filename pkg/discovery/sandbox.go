@@ -583,7 +583,7 @@ func mockRouteEffectivePort(route v1alpha1.ManifestMockRoute) int32 {
 }
 
 func writeHashedEvalSetMocks(hasher hash.Hash, mocks []v1alpha1.ManifestMockService, resolvedMockImages map[string]string) {
-	writeHashedString(hasher, "evalset-mocks/v1")
+	writeHashedString(hasher, "evalset-mocks/v2")
 	sortedMocks := slices.Clone(mocks)
 	slices.SortFunc(sortedMocks, func(first, second v1alpha1.ManifestMockService) int {
 		return cmp.Compare(first.Name, second.Name)
@@ -795,12 +795,15 @@ func EvalSetMockResourceLimits(mock v1alpha1.ManifestMockService) corev1.Resourc
 // BuildEvalSetMockSandbox constructs an isolated companion mock Sandbox CR owned by ownerSandbox.
 // Companion mock pods run without cluster credentials, sandboxd, DinD/Kata scheduling requirements,
 // or Run labels so they survive warm-sandbox handoff and are garbage-collected with ownerSandbox.
+// When servicePortalIntercept is true, the mock opts into Service Portal NRI interception and
+// receives default Service Portal CA bundle environment variables without overriding mock.Env.
 func BuildEvalSetMockSandbox(
 	ownerSandbox *sandboxv1beta1.Sandbox,
 	evalSetName string,
 	mock v1alpha1.ManifestMockService,
 	resolvedImage string,
 	controllerInstance string,
+	servicePortalIntercept bool,
 ) (*sandboxv1beta1.Sandbox, error) {
 	if ownerSandbox == nil || strings.TrimSpace(ownerSandbox.Name) == "" || ownerSandbox.UID == "" {
 		return nil, fmt.Errorf("owner evalSet sandbox must have a non-empty name and UID")
@@ -826,6 +829,9 @@ func BuildEvalSetMockSandbox(
 		Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true),
 	}}
 	labels := map[string]string{LabelRole: RoleEvalSetMock}
+	if servicePortalIntercept {
+		labels[LabelServicePortalIntercept] = "true"
+	}
 	annotations := map[string]string{
 		AnnotationEvalSetName:     evalSetName,
 		AnnotationEvalSetMockName: mock.Name,
@@ -844,9 +850,16 @@ func BuildEvalSetMockSandbox(
 		memoryRequest = memoryLimit.DeepCopy()
 	}
 
+	envValues := make(map[string]string, len(mock.Env))
+	if servicePortalIntercept {
+		for _, envVar := range ServicePortalCAEnvironmentVariables() {
+			envValues[envVar.Name] = envVar.Value
+		}
+	}
+	maps.Copy(envValues, mock.Env)
 	var environmentVariables []corev1.EnvVar
-	for _, key := range slices.Sorted(maps.Keys(mock.Env)) {
-		environmentVariables = append(environmentVariables, corev1.EnvVar{Name: key, Value: mock.Env[key]})
+	for _, key := range slices.Sorted(maps.Keys(envValues)) {
+		environmentVariables = append(environmentVariables, corev1.EnvVar{Name: key, Value: envValues[key]})
 	}
 
 	portSet := make(map[int32]struct{}, len(mock.Routes)+2)
