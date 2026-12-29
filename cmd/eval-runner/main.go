@@ -42,6 +42,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/version"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
 	"github.com/go-logr/logr"
@@ -81,8 +82,7 @@ var (
 		Jitter:   0.1,
 		Steps:    8,
 	}
-	scheme   = runtime.NewScheme()
-	setupLog = ctrl.Log.WithName("setup")
+	scheme = runtime.NewScheme()
 )
 
 func init() {
@@ -215,6 +215,8 @@ func main() {
 
 	defer klog.Flush()
 	ctrl.SetLogger(klog.NewKlogr())
+	ctx := scoped.WithLog(ctrl.SetupSignalHandler(), scoped.Log(context.Background()).WithName("setup"))
+	setupLog := scoped.Log(ctx)
 	setupLog.Info("starting eval-runner controller", "version", version.String())
 
 	resolvedStartup, err := resolveStartupOptions(options.WithFlagSet(flag.CommandLine))
@@ -794,7 +796,7 @@ func main() {
 	}
 
 	setupLog.Info("starting manager")
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}

@@ -19,7 +19,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -31,6 +30,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/options"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/ui"
 	"github.com/gke-labs/eval-runner/pkg/version"
 	corev1 "k8s.io/api/core/v1"
@@ -237,10 +237,12 @@ func main() {
 	flag.StringVar(&listenAddr, "listen-addr", ":8080", "The TCP address for the HTTP server to listen on")
 	flag.StringVar(&namespace, "namespace", defaultNs, "Default Kubernetes namespace to query for Runs and Comparisons")
 	if err := sinkconfig.BindFlags(flag.CommandLine, &artifactConfig); err != nil {
-		log.Fatalf("unable to bind artifact storage flags: %v", err)
+		fmt.Fprintf(os.Stderr, "unable to bind artifact storage flags: %v\n", err)
+		os.Exit(1)
 	}
 	if err := ui.BindFlags(flag.CommandLine, &uiOptions); err != nil {
-		log.Fatalf("unable to bind UI flags: %v", err)
+		fmt.Fprintf(os.Stderr, "unable to bind UI flags: %v\n", err)
+		os.Exit(1)
 	}
 	flag.BoolVar(&showVersion, "version", false, "Print version information and exit")
 	klog.InitFlags(flag.CommandLine)
@@ -254,58 +256,65 @@ func main() {
 	defer klog.Flush()
 	ctrllog.SetLogger(klog.NewKlogr())
 
-	log.Printf("starting eval-runner-ui %s on %s (namespace %s)", version.String(), listenAddr, namespace)
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	logger := scoped.Log(ctx)
+	logger.Info("starting eval-runner-ui", "version", version.String(), "listenAddr", listenAddr, "namespace", namespace)
+
 	restCfg, err := config.GetConfig()
 	if err != nil {
-		log.Fatalf("unable to get kubeconfig: %v", err)
+		logger.Error(err, "unable to get kubeconfig")
+		os.Exit(1)
 	}
 
 	k8sClient, err := client.New(restCfg, client.Options{Scheme: scheme})
 	if err != nil {
-		log.Fatalf("unable to create kubernetes client: %v", err)
+		logger.Error(err, "unable to create kubernetes client")
+		os.Exit(1)
 	}
 
 	cm, err := sinkconfig.LoadConfigMap(ctx, k8sClient, namespace, sinkconfig.DefaultConfigMapName)
 	if err != nil {
-		log.Printf("warning: unable to read cluster configmap %s/%s: %v", namespace, sinkconfig.DefaultConfigMapName, err)
+		logger.Error(err, "unable to read cluster configmap", "namespace", namespace, "configmap", sinkconfig.DefaultConfigMapName)
 	}
 	resolvedUIOptions, err := ui.ResolveOptions(cm, options.WithFlagSet(flag.CommandLine))
 	if err != nil {
-		log.Fatalf("unable to resolve UI configuration: %v", err)
+		logger.Error(err, "unable to resolve UI configuration")
+		os.Exit(1)
 	}
 	if resolvedUIOptions.RunServerURL != "" {
-		log.Printf("using dedicated run server for Run reads and watches: %s", resolvedUIOptions.RunServerURL)
+		logger.Info("using dedicated run server for Run reads and watches", "url", resolvedUIOptions.RunServerURL)
 	} else {
-		log.Printf("using kube-apiserver for Run and Comparison reads and watches")
+		logger.Info("using kube-apiserver for Run and Comparison reads and watches")
 	}
 
 	readers, err := newUIReaders(ctx, restCfg, k8sClient, namespace, resolvedUIOptions.RunServerURL, scheme)
 	if err != nil {
-		log.Fatalf("unable to initialize UI readers: %v", err)
+		logger.Error(err, "unable to initialize UI readers")
+		os.Exit(1)
 	}
 
 	go func() {
 		if err := readers.start(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			log.Fatalf("informer cache failed: %v", err)
+			logger.Error(err, "informer cache failed")
+			os.Exit(1)
 		}
 	}()
 
 	go func() {
 		if readers.waitForSync(ctx) {
-			log.Printf("informer cache synced for namespace %s", namespace)
+			logger.Info("informer cache synced", "namespace", namespace)
 		}
 	}()
 
 	resolvedArtifactConfig, err := sinkconfig.Resolve(cm, options.WithFlagSet(flag.CommandLine))
 	if err != nil {
-		log.Printf("warning: unable to resolve artifact configuration from configmap %s/%s: %v", namespace, sinkconfig.DefaultConfigMapName, err)
+		logger.Error(err, "unable to resolve artifact configuration from configmap", "namespace", namespace, "configmap", sinkconfig.DefaultConfigMapName)
 		resolvedArtifactConfig, err = sinkconfig.Resolve(nil, options.WithFlagSet(flag.CommandLine))
 		if err != nil {
-			log.Fatalf("unable to resolve artifact configuration: %v", err)
+			logger.Error(err, "unable to resolve artifact configuration")
+			os.Exit(1)
 		}
 	}
 
@@ -313,15 +322,15 @@ func main() {
 	if resolvedArtifactConfig.ArtifactBucket != "" || resolvedArtifactConfig.ArtifactDir != "" {
 		s, err := sinkconfig.NewStore(ctx, resolvedArtifactConfig)
 		if err != nil {
-			log.Printf("warning: unable to configure artifact sink (bucket=%q, dir=%q): %v", resolvedArtifactConfig.ArtifactBucket, resolvedArtifactConfig.ArtifactDir, err)
+			logger.Error(err, "unable to configure artifact sink", "bucket", resolvedArtifactConfig.ArtifactBucket, "dir", resolvedArtifactConfig.ArtifactDir)
 		} else {
 			sink = s
 			if sink != nil {
-				log.Printf("configured artifact sink for UI (bucket=%q, dir=%q)", resolvedArtifactConfig.ArtifactBucket, resolvedArtifactConfig.ArtifactDir)
+				logger.Info("configured artifact sink for UI", "bucket", resolvedArtifactConfig.ArtifactBucket, "dir", resolvedArtifactConfig.ArtifactDir)
 			}
 		}
 	} else {
-		log.Printf("no artifact storage configured; sample trajectories will show configuration guidance")
+		logger.Info("no artifact storage configured; sample trajectories will show configuration guidance")
 	}
 
 	server := ui.NewServer(ui.Config{
@@ -336,32 +345,32 @@ func main() {
 	if sink != nil {
 		defer func() {
 			if err := sink.Close(); err != nil {
-				log.Printf("error closing artifact sink on shutdown: %v", err)
+				logger.Error(err, "error closing artifact sink on shutdown")
 			}
 		}()
 	}
 
 	kubeClient, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
-		log.Printf("warning: unable to create kubernetes client for configmap watch: %v", err)
+		logger.Error(err, "unable to create kubernetes client for configmap watch")
 	} else {
 		lastArtifactConfig := resolvedArtifactConfig
 		go func() {
 			if watchErr := sinkconfig.WatchConfigMap(ctx, kubeClient, namespace, sinkconfig.DefaultConfigMapName, func(updatedConfigMap *corev1.ConfigMap) {
 				if updatedArtifactConfig, resolveErr := sinkconfig.Resolve(updatedConfigMap, options.WithFlagSet(flag.CommandLine)); resolveErr != nil {
-					log.Printf("warning: invalid artifact configuration in configmap: %v", resolveErr)
+					logger.Error(resolveErr, "invalid artifact configuration in configmap")
 				} else {
-					logArtifactConfigChanges(lastArtifactConfig, updatedArtifactConfig)
+					logArtifactConfigChanges(ctx, lastArtifactConfig, updatedArtifactConfig)
 					lastArtifactConfig = updatedArtifactConfig
 				}
 				if updatedUIOptions, resolveErr := ui.ResolveOptions(updatedConfigMap, options.WithFlagSet(flag.CommandLine)); resolveErr != nil {
-					log.Printf("warning: invalid UI configuration in configmap: %v", resolveErr)
+					logger.Error(resolveErr, "invalid UI configuration in configmap")
 				} else if updatedUIOptions.RunServerURL != resolvedUIOptions.RunServerURL {
-					log.Printf("warning: runServerURL changed in configmap (previous=%q, configured=%q); restart eval-runner-ui to take effect",
-						resolvedUIOptions.RunServerURL, updatedUIOptions.RunServerURL)
+					logger.Info("runServerURL changed in configmap; restart eval-runner-ui to take effect",
+						"previous", resolvedUIOptions.RunServerURL, "configured", updatedUIOptions.RunServerURL)
 				}
 			}); watchErr != nil && !errors.Is(watchErr, context.Canceled) {
-				log.Printf("warning: configmap watcher exited: %v", watchErr)
+				logger.Error(watchErr, "configmap watcher exited")
 			}
 		}()
 	}
@@ -376,36 +385,38 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("eval-runner-ui listening on %s (default namespace: %s)", listenAddr, namespace)
+		logger.Info("eval-runner-ui listening", "listenAddr", listenAddr, "namespace", namespace)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("HTTP server failed: %v", err)
+			logger.Error(err, "HTTP server failed")
+			os.Exit(1)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Println("shutting down eval-runner-ui gracefully...")
+	logger.Info("shutting down eval-runner-ui gracefully")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		log.Printf("HTTP server shutdown error: %v", err)
+		logger.Error(err, "HTTP server shutdown error")
 	}
-	fmt.Println("eval-runner-ui stopped")
+	logger.Info("eval-runner-ui stopped")
 }
 
-func logArtifactConfigChanges(previous, updated sinkconfig.Config) {
+func logArtifactConfigChanges(ctx context.Context, previous, updated sinkconfig.Config) {
+	logger := scoped.Log(ctx)
 	if previous.ArtifactBucket != updated.ArtifactBucket {
-		log.Printf("warning: artifactBucket changed in configmap (previous=%q, configured=%q); restart eval-runner-ui to apply artifact storage changes",
-			previous.ArtifactBucket, updated.ArtifactBucket)
+		logger.Info("artifactBucket changed in configmap; restart eval-runner-ui to apply artifact storage changes",
+			"previous", previous.ArtifactBucket, "configured", updated.ArtifactBucket)
 	}
 	if previous.ArtifactDir != updated.ArtifactDir {
-		log.Printf("warning: artifactDir changed in configmap (previous=%q, configured=%q); restart eval-runner-ui to apply artifact storage changes",
-			previous.ArtifactDir, updated.ArtifactDir)
+		logger.Info("artifactDir changed in configmap; restart eval-runner-ui to apply artifact storage changes",
+			"previous", previous.ArtifactDir, "configured", updated.ArtifactDir)
 	}
 	if previous.ArtifactBucket == updated.ArtifactBucket &&
 		previous.ArtifactDir == updated.ArtifactDir &&
 		previous != updated {
-		log.Printf("warning: artifact storage configuration changed in configmap; restart eval-runner-ui to apply artifact storage changes")
+		logger.Info("artifact storage configuration changed in configmap; restart eval-runner-ui to apply artifact storage changes")
 	}
 }

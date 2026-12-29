@@ -19,7 +19,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,8 +27,10 @@ import (
 
 	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/options"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/sessionserver"
 	"github.com/gke-labs/eval-runner/pkg/version"
+	"k8s.io/klog/v2"
 )
 
 const startupBackfillTimeout = 30 * time.Second
@@ -45,9 +46,11 @@ func main() {
 	flag.StringVar(&databasePath, "db-path", "/data/sessions.db", "Path to the SQLite database file")
 	flag.Int64Var(&maxWatchEvents, "max-watch-events", sessionserver.DefaultMaxWatchEvents, "Maximum number of historical watch events retained in SQLite (negative disables compaction)")
 	if err := sinkconfig.BindFlags(flag.CommandLine, &artifactConfig); err != nil {
-		log.Fatalf("unable to bind artifact storage flags: %v", err)
+		fmt.Fprintf(os.Stderr, "unable to bind artifact storage flags: %v\n", err)
+		os.Exit(1)
 	}
 	flag.BoolVar(&showVersion, "version", false, "Print version information and exit")
+	klog.InitFlags(flag.CommandLine)
 	flag.Parse()
 
 	if showVersion {
@@ -55,9 +58,17 @@ func main() {
 		os.Exit(0)
 	}
 
+	defer klog.Flush()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	logger := scoped.Log(ctx)
+
 	resolvedArtifactConfig, err := sinkconfig.Resolve(nil, options.WithFlagSet(flag.CommandLine))
 	if err != nil {
-		log.Fatalf("unable to resolve artifact storage configuration: %v", err)
+		logger.Error(err, "unable to resolve artifact storage configuration")
+		os.Exit(1)
 	}
 
 	store, err := sessionserver.OpenStore(sessionserver.StoreOptions{
@@ -65,16 +76,14 @@ func main() {
 		MaxWatchEvents: maxWatchEvents,
 	})
 	if err != nil {
-		log.Fatalf("unable to open session store at %q: %v", databasePath, err)
+		logger.Error(err, "unable to open session store", "path", databasePath)
+		os.Exit(1)
 	}
 	defer func() {
 		if closeErr := store.Close(); closeErr != nil {
-			log.Printf("error closing session store: %v", closeErr)
+			logger.Error(closeErr, "error closing session store")
 		}
 	}()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	if resolvedArtifactConfig.ArtifactBucket != "" || resolvedArtifactConfig.ArtifactDir != "" {
 		backfillRunSummariesOnStartup(ctx, store, resolvedArtifactConfig)
@@ -95,14 +104,15 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("sessionserver %s listening on %s (db=%s)", version.String(), listenAddress, databasePath)
+		logger.Info("sessionserver listening", "version", version.String(), "listenAddr", listenAddress, "db", databasePath)
 		if serveErr := httpServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			log.Fatalf("HTTP server failed: %v", serveErr)
+			logger.Error(serveErr, "HTTP server failed")
+			os.Exit(1)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Println("shutting down sessionserver gracefully...")
+	logger.Info("shutting down sessionserver gracefully")
 
 	// Unblock active WATCH streams first while keeping SQLite open so in-flight CRUD/status
 	// requests finish cleanly during HTTP server drain, then close the database via defer.
@@ -112,17 +122,18 @@ func main() {
 	defer cancel()
 
 	if shutdownErr := httpServer.Shutdown(shutdownCtx); shutdownErr != nil {
-		log.Printf("HTTP server shutdown error: %v", shutdownErr)
+		logger.Error(shutdownErr, "HTTP server shutdown error")
 	}
 }
 
 func backfillRunSummariesOnStartup(ctx context.Context, store *sessionserver.Store, artifactConfig sinkconfig.Config) {
+	logger := scoped.Log(ctx)
 	backfillCtx, cancel := context.WithTimeout(ctx, startupBackfillTimeout)
 	defer cancel()
 
 	sink, err := sinkconfig.NewStore(backfillCtx, artifactConfig)
 	if err != nil {
-		log.Printf("warning: unable to configure artifact sink for run summary backfill (bucket=%q, dir=%q): %v", artifactConfig.ArtifactBucket, artifactConfig.ArtifactDir, err)
+		logger.Error(err, "unable to configure artifact sink for run summary backfill", "bucket", artifactConfig.ArtifactBucket, "dir", artifactConfig.ArtifactDir)
 		return
 	}
 	if sink == nil {
@@ -130,14 +141,14 @@ func backfillRunSummariesOnStartup(ctx context.Context, store *sessionserver.Sto
 	}
 	defer func() {
 		if closeErr := sink.Close(); closeErr != nil {
-			log.Printf("error closing artifact sink after run summary backfill: %v", closeErr)
+			logger.Error(closeErr, "error closing artifact sink after run summary backfill")
 		}
 	}()
 
 	count, err := store.BackfillRunSummariesFromSink(backfillCtx, sink)
 	if err != nil {
-		log.Printf("warning: run summary backfill from artifact sink failed after %d runs: %v", count, err)
+		logger.Error(err, "run summary backfill from artifact sink failed", "completedRuns", count)
 		return
 	}
-	log.Printf("backfilled %d run summaries from artifact sink (bucket=%q, dir=%q)", count, artifactConfig.ArtifactBucket, artifactConfig.ArtifactDir)
+	logger.Info("backfilled run summaries from artifact sink", "count", count, "bucket", artifactConfig.ArtifactBucket, "dir", artifactConfig.ArtifactDir)
 }
