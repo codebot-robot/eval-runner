@@ -32,6 +32,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -43,7 +44,6 @@ import (
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -721,7 +721,7 @@ func (r *RunReconciler) cleanupEvalSetAuthToken(
 	sandboxID string,
 	sandboxKey types.NamespacedName,
 ) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	r.deleteAuthToken(sandboxKey.String())
 	if err := r.pki().DeleteServerCertSecret(ctx, sandboxKey.Name); err != nil {
 		logger.V(1).Info("Failed to delete evalSet server cert secret", "sandbox", sandboxKey.Name, "error", err)
@@ -894,7 +894,7 @@ func (r *RunReconciler) deleteWarmSandboxResources(
 	warm *warmSandbox,
 	kubernetesSandbox *sandboxv1beta1.Sandbox,
 ) (bool, *evalSetStepTimingObservation) {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSetName, "sandbox", warm.sandboxName)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "taskSet", taskSetName, "sandbox", warm.sandboxName)
 	teardownStartedAt := r.now()
 	if warm.state == v1alpha1.EvalSetSandboxStateDeleting && warm.stepStartedAt != nil && !warm.stepStartedAt.IsZero() {
 		teardownStartedAt = warm.stepStartedAt.Time
@@ -970,7 +970,7 @@ func (r *RunReconciler) parkWarmSandbox(
 	ctx context.Context, run *v1alpha1.Run, evalSet v1alpha1.ManifestEvalSet, warm *warmSandbox,
 	kubernetesSandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, needsReset bool,
 ) (bool, *evalSetStepTimingObservation) {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "evalSet", evalSet.Name, "sandbox", warm.sandboxName)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "evalSet", evalSet.Name, "sandbox", warm.sandboxName)
 	if kubernetesSandbox == nil || pod == nil {
 		var observeErr error
 		if kubernetesSandbox, pod, observeErr = r.observeTaskSetSandboxAndPod(ctx, warm, nil); observeErr != nil {
@@ -1115,7 +1115,7 @@ func (r *RunReconciler) deleteParkedWarmSandbox(ctx context.Context, sandbox *sa
 	r.cleanupEvalSetAuthToken(ctx, "", "", sandbox.Annotations[discovery.AnnotationEvalSetName],
 		sandbox.Annotations[discovery.AnnotationEvalSetSandboxID], types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name})
 	if deleted {
-		log.FromContext(ctx).Info("Reclaimed parked warm evalSet sandbox",
+		scoped.Log(ctx).Info("Reclaimed parked warm evalSet sandbox",
 			"sandbox", sandbox.Name, "evalSet", sandbox.Annotations[discovery.AnnotationEvalSetName], "reason", reason)
 	}
 	return deleted, nil
@@ -1295,7 +1295,7 @@ func (r *RunReconciler) ensureTaskSetServicePortalBound(
 		warm.servicePortalTokenExpiresAt = time.Time{}
 	}
 	if alreadyBound {
-		log.FromContext(ctx).Info("Re-bound service portal policy for warm taskSet sandbox",
+		scoped.Log(ctx).Info("Re-bound service portal policy for warm taskSet sandbox",
 			"run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName, "podUID", pod.UID, "expiresAt", warm.servicePortalTokenExpiresAt)
 	}
 	return false, nil
@@ -1545,7 +1545,7 @@ func (r *RunReconciler) checkWarmSandboxHealth(
 	}
 	failureReason, notReady, mockPodIPs, err := r.reconcileEvalSetMocks(ctx, r.Client, nil, nil, evalSet, ownerSandbox, false)
 	if err != nil {
-		log.FromContext(ctx).Error(err, "Failed to observe companion mocks for warm evalSet sandbox", "evalSet", evalSet.Name, "sandbox", ownerSandbox.Name)
+		scoped.Log(ctx).Error(err, "Failed to observe companion mocks for warm evalSet sandbox", "evalSet", evalSet.Name, "sandbox", ownerSandbox.Name)
 		return "", true, nil
 	}
 	return failureReason, failureReason == "" && requireMocksReady && notReady, mockPodIPs
@@ -1599,7 +1599,7 @@ func (r *RunReconciler) resetEvalSetMocks(
 	if !evalSetHasMockResetHooks(evalSet) {
 		return nil
 	}
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "evalSet", evalSet.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "evalSet", evalSet.Name)
 	resetTimeout := r.effectiveEvalSetResetTimeout(evalSet)
 	for _, mock := range evalSet.Mocks {
 		if mock.Reset == nil {
@@ -1668,7 +1668,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 		return result, nil
 	}
 
-	logger := log.FromContext(ctx).WithValues("run", run.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name)
 	runPools := evalSetPoolsFromStatus(run.Status.EvalSetPools)
 
 	// 1. List existing RoleTaskSet sandboxes in the sandbox namespace.
@@ -2123,7 +2123,7 @@ func (r *RunReconciler) advanceWarmSandbox(
 			if r.isWarmSandboxParkEligible(run, item.taskSet, item.warm, item.drainPools) {
 				kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, item.warm, sandboxesByName)
 				if observeErr != nil {
-					log.FromContext(ctx).Error(observeErr, "Failed to observe idle warm evalSet sandbox before parking; tearing down",
+					scoped.Log(ctx).Error(observeErr, "Failed to observe idle warm evalSet sandbox before parking; tearing down",
 						"run", run.Name, "evalSet", item.taskSet.Name, "sandbox", item.warm.sandboxName)
 				} else if parked, _ := r.parkWarmSandbox(ctx, run, item.taskSet, item.warm, kubernetesSandbox, pod, false); parked {
 					outcome.removeFromPool = true
@@ -2133,7 +2133,7 @@ func (r *RunReconciler) advanceWarmSandbox(
 			}
 			return teardownFromList()
 		}
-		logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", item.taskSet.Name, "sandbox", item.warm.sandboxName)
+		logger := scoped.Log(ctx).WithValues("run", run.Name, "taskSet", item.taskSet.Name, "sandbox", item.warm.sandboxName)
 		kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, item.warm, sandboxesByName)
 		if observeErr != nil {
 			logger.Error(observeErr, "Failed to observe idle warm taskSet sandbox")
@@ -2175,7 +2175,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	now time.Time,
 	gracePeriod time.Duration,
 ) warmSandboxAdvanceOutcome {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
 	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
 	failSetup := func(kubernetesSandbox *sandboxv1beta1.Sandbox, reason string) warmSandboxAdvanceOutcome {
 		outcome.setupFailureReason = reason
@@ -2316,7 +2316,7 @@ func (r *RunReconciler) reconcileSettingUpWarmSandbox(
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
 ) warmSandboxAdvanceOutcome {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
 	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
 	failSetup := func(kubernetesSandbox *sandboxv1beta1.Sandbox, reason string) warmSandboxAdvanceOutcome {
 		outcome.setupFailureReason = reason
@@ -2420,7 +2420,7 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 	now time.Time,
 	maxMessageBytes int,
 ) warmSandboxAdvanceOutcome {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName, "task", warm.currentTaskID)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName, "task", warm.currentTaskID)
 	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
 	task, taskExists := tasksByID[warm.currentTaskID]
 	if !taskExists || task.Phase != v1alpha1.EvalPhaseRunning {
@@ -2657,7 +2657,7 @@ func (r *RunReconciler) startWarmSandboxReset(
 	kubernetesSandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
 ) warmSandboxAdvanceOutcome {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
 	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
 	teardown := func() warmSandboxAdvanceOutcome {
 		outcome.removeFromPool, outcome.teardownTiming = r.deleteWarmSandboxResources(ctx, run, taskSet.Name, warm, kubernetesSandbox)
@@ -2741,7 +2741,7 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
 ) warmSandboxAdvanceOutcome {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
 	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
 	kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, warm, sandboxesByName)
 	if observeErr != nil {
@@ -2941,7 +2941,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 	poolScheduler *resourceScheduler,
 	result *evalSetReconcileResult,
 ) error {
-	logger := log.FromContext(ctx).WithValues("run", run.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name)
 	maxMessageBytes := r.maxMessageBytes()
 	startUpdates := make(map[string]evalSetEvalStartUpdate)
 	claimedTasks := make(map[string]struct{})
@@ -3553,7 +3553,7 @@ func (r *RunReconciler) hasSandboxAuthToken(ctx context.Context, reader client.R
 }
 
 func (r *RunReconciler) releaseAdoptedSandbox(ctx context.Context, run *v1alpha1.Run, claimed *sandboxv1beta1.Sandbox, previousIdleSince string) {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "sandbox", claimed.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "sandbox", claimed.Name)
 	current := claimed
 	for attempt := range 2 {
 		released := current.DeepCopy()
@@ -3643,7 +3643,7 @@ func (r *RunReconciler) adoptParkedEvalSetSandboxes(
 		})
 	}
 
-	logger, runPools, prebuildPhases := log.FromContext(ctx).WithValues("run", run.Name), evalSetPoolsFromStatus(run.Status.EvalSetPools), prebuildPhaseByName(run.Status.Prebuilds)
+	logger, runPools, prebuildPhases := scoped.Log(ctx).WithValues("run", run.Name), evalSetPoolsFromStatus(run.Status.EvalSetPools), prebuildPhaseByName(run.Status.Prebuilds)
 	adoptedByEvalSet, claimedNames := make(map[string]int), make(map[string]bool)
 	var adopted []adoptedWarmSandbox
 	for _, evalSetName := range desiredOrder {
@@ -3763,7 +3763,7 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 		return nil
 	}
 
-	logger := log.FromContext(ctx).WithValues("run", run.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name)
 	runPools := evalSetPoolsFromStatus(run.Status.EvalSetPools)
 	prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
 	maxMessageBytes := r.maxMessageBytes()
