@@ -33,6 +33,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -582,6 +583,7 @@ func (options ServicePortalOptions) Validate() error {
 }
 
 type servicePortalMockRoute struct {
+	mockName   string
 	protocol   v1alpha1.ManifestMockProtocol
 	hostnames  []string
 	port       int32
@@ -642,6 +644,7 @@ func buildEvalSetMockPortalRoutes(
 				port = *route.Port
 			}
 			routes = append(routes, servicePortalMockRoute{
+				mockName:   mock.Name,
 				protocol:   route.Protocol,
 				hostnames:  hostnames,
 				port:       port,
@@ -651,6 +654,23 @@ func buildEvalSetMockPortalRoutes(
 	}
 	slices.Sort(keyParts)
 	return routes, strings.Join(keyParts, ","), true
+}
+
+func peerEvalSetMockRoutes(mockRoutes []servicePortalMockRoute, selfMockName string) []servicePortalMockRoute {
+	var peerRoutes []servicePortalMockRoute
+	for _, route := range mockRoutes {
+		if route.mockName != selfMockName {
+			peerRoutes = append(peerRoutes, route)
+		}
+	}
+	return peerRoutes
+}
+
+// buildEvalSetMockEgressPolicy constructs a fail-closed EgressPolicy for a companion mock pod
+// permitting zero external/model/GCP/registry hosts and only peer companion mock routes.
+func buildEvalSetMockEgressPolicy(peerRoutes []servicePortalMockRoute) *portalsv1.EgressPolicy {
+	mockRules, _ := buildMockEgressRules(peerRoutes)
+	return &portalsv1.EgressPolicy{Rules: mockRules}
 }
 
 func resourcesRequire(resources []v1alpha1.ManifestResource, resourceType string) bool {
@@ -1492,6 +1512,24 @@ func servicePortalPolicyMatchesMockRoutes(policy *portalsv1.EgressPolicy, mockRo
 		}
 	}
 	return true
+}
+
+func (r *RunReconciler) inspectServicePortalMockBinding(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	podUID string,
+	expectedPolicy *portalsv1.EgressPolicy,
+) (bool, error) {
+	getContext, getCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
+	defer getCancel()
+	response, err := r.ServicePortalClient.Get(getContext, podUID)
+	if err != nil {
+		return false, fmt.Errorf("service portal get failed: %w", err)
+	}
+	if response == nil || !response.GetBound() || response.GetPolicy() == nil {
+		return true, nil
+	}
+	return !proto.Equal(response.GetPolicy(), expectedPolicy), nil
 }
 
 func (r *RunReconciler) inspectServicePortalBinding(
