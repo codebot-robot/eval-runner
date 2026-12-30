@@ -1029,7 +1029,7 @@ func (s *resourceScheduler) historyForRun(ctx context.Context, run *v1alpha1.Run
 	}
 	runs, err := s.listNamespaceRuns(ctx)
 	if err != nil {
-		logf.FromContext(ctx).V(1).Info("Unable to list Runs for historical scheduling; falling back to timeouts", "run", run.Name, "error", err)
+		scoped.Log(ctx).V(1).Info("Unable to list Runs for historical scheduling; falling back to timeouts", "run", run.Name, "error", err)
 		return nil
 	}
 	var estimate *pooling.HistoryEstimate
