@@ -28,7 +28,6 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
-	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
@@ -807,193 +806,222 @@ func TestHeadTopUp_StartAndRearm(t *testing.T) {
 	}
 }
 
-func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
+func TestHeadTopUp_VOISelection(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-
-	manifestData, err := json.Marshal(v1alpha1.Manifest{
-		EvalSets: []v1alpha1.ManifestEvalSet{
-			{
-				Name: "set-a",
-				Evals: []v1alpha1.ManifestEval{
-					{ID: "a-failing", Spec: "a.py@failing"},
-					{ID: "a-green", Spec: "a.py@green"},
-				},
-			},
-			{
-				Name: "set-b",
-				Evals: []v1alpha1.ManifestEval{
-					{ID: "b-low-signal", Spec: "b.py@low"},
-				},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal manifest: %v", err)
-	}
-
 	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
-	manifestPath, err := artifacts.StoreManifest(t.Context(), sink, artifacts.RunMetadata{Commit: "1111111"}, manifestData)
-	if err != nil {
-		t.Fatalf("failed to store manifest: %v", err)
+
+	storeManifest := func(commit string, manifest v1alpha1.Manifest) string {
+		t.Helper()
+		data, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatalf("marshal manifest: %v", err)
+		}
+		path, err := artifacts.StoreManifest(t.Context(), sink, artifacts.RunMetadata{Commit: commit}, data)
+		if err != nil {
+			t.Fatalf("store manifest: %v", err)
+		}
+		return path
 	}
 
-	timedStatus := func(id, taskSet string, samples, successes int, duration time.Duration) v1alpha1.EvalStatus {
+	timedStatus := func(id, evalSet string, samples, successes int, duration time.Duration) v1alpha1.EvalStatus {
 		started := metav1.NewTime(now)
 		finished := metav1.NewTime(now.Add(duration))
 		return v1alpha1.EvalStatus{
-			ID:         id,
-			EvalSet:    taskSet,
-			Phase:      v1alpha1.EvalPhaseCompleted,
-			StartedAt:  &started,
-			FinishedAt: &finished,
-			Samples:    samples,
-			Successes:  successes,
+			ID: id, EvalSet: evalSet, Phase: v1alpha1.EvalPhaseCompleted,
+			StartedAt: &started, FinishedAt: &finished, Samples: samples, Successes: successes,
 		}
 	}
 
-	makeSeedWithHistory := func() *v1alpha1.Run {
-		run := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
-			v1alpha1.RunPhaseCompleted,
+	runPass := func(t *testing.T, cfg ClusterConfig, changedFiles func(context.Context, string, string, string) ([]string, error), runs ...client.Object) []*v1alpha1.Run {
+		t.Helper()
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:       fake.NewClientBuilder().WithScheme(setupScheme(t)).WithObjects(runs...).Build(),
+			Namespace:    "eval-runner",
+			Logger:       logr.Discard(),
+			Config:       cfg,
+			ArtifactSink: sink,
+			ChangedFiles: changedFiles,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("RunTopUpPass: %v", err)
+		}
+		return created
+	}
+
+	assertSelectedEvals := func(t *testing.T, created []*v1alpha1.Run, want []string) {
+		t.Helper()
+		if len(created) != 1 {
+			t.Fatalf("expected 1 run, got %d", len(created))
+		}
+		if !slices.Equal(created[0].Spec.Evals, want) {
+			t.Fatalf("got Spec.Evals = %v, want %v", created[0].Spec.Evals, want)
+		}
+	}
+
+	t.Run("orders positive-ROI evals by uncertainty and duration while excluding converged and capped evals", func(t *testing.T) {
+		longTimeout := 1800
+		manifestPath := storeManifest("1111111", v1alpha1.Manifest{
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "slow-noisy", Spec: "s.py@slow"},
+				{ID: "settled", Spec: "s.py@settled"},
+				{ID: "noisy", Spec: "s.py@noisy"},
+				{ID: "unseen", Spec: "s.py@unseen", TimeoutSeconds: &longTimeout},
+				{ID: "capped", Spec: "s.py@capped"},
+				{ID: "converged", Spec: "s.py@converged"},
+			},
+		})
+		seed := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "", v1alpha1.RunPhaseCompleted,
 			[]v1alpha1.EvalStatus{
-				timedStatus("a-failing", "set-a", 16, 0, 10*time.Second),
-				timedStatus("a-green", "set-a", 16, 16, 10*time.Second),
-				timedStatus("b-low-signal", "set-b", 16, 15, 10*time.Second),
+				timedStatus("slow-noisy", "", 16, 8, 120*time.Second),
+				timedStatus("settled", "", 16, 16, 10*time.Second),
+				timedStatus("noisy", "", 16, 8, 10*time.Second),
+				timedStatus("capped", "", 64, 32, 10*time.Second),
+				timedStatus("converged", "", 50, 50, 10*time.Second),
 			},
 			&v1alpha1.SampleRange{Start: 1, End: 16})
-		run.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: manifestPath}
-		run.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{
-			{
-				Name: "set-a",
-				Timing: &v1alpha1.EvalSetTimingSummary{
-					Setup:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 100000},
-					Reset:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 5000},
-					Teardown: &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 20000},
-				},
-			},
-			{
-				Name: "set-b",
-				Timing: &v1alpha1.EvalSetTimingSummary{
-					Setup:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 100000},
-					Reset:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 5000},
-					Teardown: &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 20000},
-				},
-			},
-		}
-		return run
-	}
+		seed.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: manifestPath}
 
-	t.Run("unconfigured subset budget keeps full-suite behavior", func(t *testing.T) {
-		scheme := setupScheme(t)
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeSeedWithHistory()).Build()
 		cfg := DefaultClusterConfig()
 		cfg.HeadTopUpInterval = 6 * time.Hour
-
-		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
-			Client:       fakeClient,
-			Namespace:    "eval-runner",
-			Logger:       logr.Discard(),
-			Config:       cfg,
-			ArtifactSink: sink,
-		})
-		created, err := runner.RunTopUpPass(t.Context())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(created) != 1 {
-			t.Fatalf("expected 1 run, got %d", len(created))
-		}
-		if len(created[0].Spec.Evals) != 0 {
-			t.Errorf("expected nil/empty Spec.Tasks for full-suite run, got %v", created[0].Spec.Evals)
-		}
+		// A tight pass time budget (100s) must still accept the unseen eval (estimated from suite median, not its 1800s timeout).
+		cfg.HeadTopUpTimeBudget = 100 * time.Second
+		assertSelectedEvals(t, runPass(t, cfg, nil, seed), []string{"unseen", "noisy", "settled", "slow-noisy"})
 	})
 
-	t.Run("configured budget populates Spec.Tasks favoring failing tasks and TaskSet amortization", func(t *testing.T) {
-		scheme := setupScheme(t)
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeSeedWithHistory()).Build()
+	t.Run("amortizes warm evalSet setupCommand and falls back to older run manifest on retry", func(t *testing.T) {
+		setupTimeout := 1800
+		manifestPath := storeManifest("2222222", v1alpha1.Manifest{
+			EvalSets: []v1alpha1.ManifestEvalSet{
+				{
+					Name: "set-a", SetupCommand: []string{"setup.sh"}, SetupTimeoutSeconds: &setupTimeout,
+					Evals: []v1alpha1.ManifestEval{
+						{ID: "a-noisy", Spec: "a.py@noisy"},
+						{ID: "a-settled", Spec: "a.py@settled"},
+					},
+				},
+				{
+					Name: "set-b", SetupCommand: []string{"setup.sh"}, SetupTimeoutSeconds: &setupTimeout,
+					Evals: []v1alpha1.ManifestEval{{ID: "b-moderate", Spec: "b.py@mod"}},
+				},
+			},
+		})
+		seed := makeBaseRun("base-2222222", "gke-labs/eval-runner", "main", "2222222", now, "", v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.EvalStatus{
+				timedStatus("a-noisy", "set-a", 16, 8, 10*time.Second),
+				timedStatus("a-settled", "set-a", 16, 16, 10*time.Second),
+				timedStatus("b-moderate", "set-b", 16, 14, 10*time.Second),
+			},
+			&v1alpha1.SampleRange{Start: 1, End: 16})
+		seed.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: manifestPath}
+
 		cfg := DefaultClusterConfig()
 		cfg.HeadTopUpInterval = 6 * time.Hour
-		cfg.HeadTopUpTimeBudget = 280 * time.Second
-		cfg.HeadTopUpMaxEvals = 2
+		// Unmeasured SetupTimeoutSeconds (1800s) must not starve a finite HeadTopUpTimeBudget (200s).
+		cfg.HeadTopUpTimeBudget = 200 * time.Second
+		assertSelectedEvals(t, runPass(t, cfg, nil, seed), []string{"a-noisy", "a-settled", "b-moderate"})
 
-		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
-			Client:       fakeClient,
-			Namespace:    "eval-runner",
-			Logger:       logr.Discard(),
-			Config:       cfg,
-			ArtifactSink: sink,
-		})
-		created, err := runner.RunTopUpPass(t.Context())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		timing := &v1alpha1.EvalSetTimingSummary{
+			Setup:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 100000},
+			Reset:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 5000},
+			Teardown: &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 20000},
 		}
-		if len(created) != 1 {
-			t.Fatalf("expected 1 run, got %d", len(created))
-		}
-		want := []string{"a-failing", "a-green"}
-		if !slices.Equal(created[0].Spec.Evals, want) {
-			t.Errorf("created Run Spec.Tasks = %v, want %v", created[0].Spec.Evals, want)
-		}
-	})
+		seed.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{{Name: "set-a", Timing: timing}, {Name: "set-b", Timing: timing}}
 
-	t.Run("retry run after zero-sample failure falls back to older run manifest and selects subset", func(t *testing.T) {
-		scheme := setupScheme(t)
-		failedRetry := makeBaseRun("base-1111111-2", "gke-labs/eval-runner", "main", "1111111", now.Add(time.Minute), "2",
+		// Without a tight time budget, ROI ordering still fills warm set-a (a-settled) before opening cold set-b (b-moderate).
+		cfg.HeadTopUpTimeBudget = 0
+		assertSelectedEvals(t, runPass(t, cfg, nil, seed), []string{"a-noisy", "a-settled", "b-moderate"})
+		cfg.HeadTopUpTimeBudget = 200 * time.Second
+		assertSelectedEvals(t, runPass(t, cfg, nil, seed), []string{"a-noisy", "a-settled"})
+
+		// Retry after zero-sample failure with missing manifest falls back to seed's manifest.
+		failedRetry := makeBaseRun("base-2222222-2", "gke-labs/eval-runner", "main", "2222222", now.Add(time.Minute), "2",
 			v1alpha1.RunPhaseFailed, nil, &v1alpha1.SampleRange{Start: 17, End: 24})
 		failedRetry.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: sink.ArtifactPrefix("missing") + "manifest.json"}
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeSeedWithHistory(), failedRetry).Build()
-		cfg := DefaultClusterConfig()
-		cfg.HeadTopUpInterval = 6 * time.Hour
 		cfg.HeadTopUpTimeBudget = 10 * time.Minute
 		cfg.HeadTopUpMaxEvals = 1
-
-		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
-			Client:       fakeClient,
-			Namespace:    "eval-runner",
-			Logger:       logr.Discard(),
-			Config:       cfg,
-			ArtifactSink: sink,
-		})
-		created, err := runner.RunTopUpPass(t.Context())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(created) != 1 {
-			t.Fatalf("expected 1 retry run, got %d", len(created))
-		}
-		if created[0].Spec.SampleRange == nil || created[0].Spec.SampleRange.Start != 17 {
-			t.Errorf("expected retried window starting at 17, got %v", created[0].Spec.SampleRange)
-		}
-		if !slices.Equal(created[0].Spec.Evals, []string{"a-failing"}) {
-			t.Errorf("retry Run Spec.Tasks = %v, want [a-failing]", created[0].Spec.Evals)
+		retried := runPass(t, cfg, nil, seed, failedRetry)
+		assertSelectedEvals(t, retried, []string{"a-noisy"})
+		if retried[0].Spec.SampleRange == nil || retried[0].Spec.SampleRange.Start != 17 {
+			t.Fatalf("expected retry window starting at 17, got %+v", retried[0].Spec.SampleRange)
 		}
 	})
 
-	t.Run("no non-replay history falls back to full suite", func(t *testing.T) {
-		scheme := setupScheme(t)
-		replaySeed := makeSeedWithHistory()
-		replaySeed.Annotations[discovery.AnnotationModelCacheMode] = "replay"
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(replaySeed).Build()
+	t.Run("creates no Run when every eval has zero ROI", func(t *testing.T) {
+		manifestPath := storeManifest("3333333", v1alpha1.Manifest{
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "settled-pass", Spec: "p.py@pass"},
+				{ID: "settled-fail", Spec: "f.py@fail"},
+			},
+		})
+		// Pooled overall is 50/100 (50%, overall CI half-width ~0.097 > 0.05),
+		// yet each individual eval is settled (50/50 and 0/50 -> individual CI half-width ~0.036 <= 0.05).
+		seed := makeBaseRun("base-3333333", "gke-labs/eval-runner", "main", "3333333", now, "", v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.EvalStatus{
+				timedStatus("settled-pass", "", 50, 50, 10*time.Second),
+				timedStatus("settled-fail", "", 50, 0, 10*time.Second),
+			},
+			&v1alpha1.SampleRange{Start: 1, End: 50})
+		seed.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: manifestPath}
+
 		cfg := DefaultClusterConfig()
 		cfg.HeadTopUpInterval = 6 * time.Hour
-		cfg.HeadTopUpMaxEvals = 1
+		cfg.HeadTargetCIHalfWidth = 0.05
+		cfg.HeadMaxSamplesPerEval = 100
+		if created := runPass(t, cfg, nil, seed); len(created) != 0 {
+			t.Fatalf("expected 0 runs when all evals have zero ROI, got %d (%v)", len(created), created[0].Spec.Evals)
+		}
+	})
 
-		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
-			Client:       fakeClient,
-			Namespace:    "eval-runner",
-			Logger:       logr.Discard(),
-			Config:       cfg,
-			ArtifactSink: sink,
+	t.Run("invalidates cross-commit priors on touched paths or diverging head regressions", func(t *testing.T) {
+		manifestPath := storeManifest("4444444", v1alpha1.Manifest{
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "api-eval", Spec: "a.py@api", Paths: []string{"api/**"}},
+				{ID: "docs-eval", Spec: "d.py@docs", Paths: []string{"docs/**"}},
+			},
 		})
-		created, err := runner.RunTopUpPass(t.Context())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		previousRun := makeBaseRun("base-3333333", "gke-labs/eval-runner", "main", "3333333", now.Add(-time.Hour), "", v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.EvalStatus{
+				timedStatus("api-eval", "", 50, 50, 10*time.Second),
+				timedStatus("docs-eval", "", 50, 50, 10*time.Second),
+			},
+			&v1alpha1.SampleRange{Start: 1, End: 50})
+		headRun := makeBaseRun("base-4444444", "gke-labs/eval-runner", "main", "4444444", now, "", v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.EvalStatus{
+				timedStatus("api-eval", "", 4, 4, 10*time.Second),
+				timedStatus("docs-eval", "", 4, 4, 10*time.Second),
+			},
+			&v1alpha1.SampleRange{Start: 1, End: 4})
+		headRun.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: manifestPath}
+
+		changedFiles := func(_ context.Context, _, _, _ string) ([]string, error) {
+			return []string{"docs/guide.md"}, nil
 		}
-		if len(created) != 1 {
-			t.Fatalf("expected 1 run, got %d", len(created))
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.HeadTargetCIHalfWidth = 0.05
+		// api-eval carries its decayed prior (40 + 4 = 44 -> CI <= 0.05 -> zero ROI);
+		// docs-eval's prior is invalidated by docs/guide.md (only 4/4 -> high VOI).
+		assertSelectedEvals(t, runPass(t, cfg, changedFiles, previousRun, headRun), []string{"docs-eval"})
+
+		// Head regression (0/8) on untouched-paths api-eval after 10 green commits (16/16 each)
+		// diverges from its prior and must not be suppressed.
+		runs := make([]client.Object, 0, 11)
+		for i := range 10 {
+			sha := fmt.Sprintf("33333%02d", i)
+			runs = append(runs, makeBaseRun("base-"+sha, "gke-labs/eval-runner", "main", sha, now.Add(-time.Duration(10-i)*time.Hour), "", v1alpha1.RunPhaseCompleted,
+				[]v1alpha1.EvalStatus{timedStatus("api-eval", "", 16, 16, 10*time.Second)},
+				&v1alpha1.SampleRange{Start: 1, End: 16}))
 		}
-		if len(created[0].Spec.Evals) != 0 {
-			t.Errorf("expected full-suite fallback (empty Spec.Tasks) when no non-replay history exists, got %v", created[0].Spec.Evals)
-		}
+		regressedHead := makeBaseRun("base-4444444", "gke-labs/eval-runner", "main", "4444444", now, "", v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.EvalStatus{
+				timedStatus("api-eval", "", 8, 0, 10*time.Second),
+				timedStatus("docs-eval", "", 50, 50, 10*time.Second),
+			},
+			&v1alpha1.SampleRange{Start: 1, End: 8})
+		regressedHead.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: manifestPath}
+		runs = append(runs, regressedHead)
+		assertSelectedEvals(t, runPass(t, cfg, changedFiles, runs...), []string{"api-eval"})
 	})
 }
 
