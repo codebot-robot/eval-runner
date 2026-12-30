@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -29,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -75,7 +75,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if req.Method == http.MethodGet {
 			if _, err := w.Write([]byte("ok\n")); err != nil {
-				log.Printf("sessionserver: error writing %s response: %v", path, err)
+				scoped.Log(req.Context()).Error(err, "error writing health response", "path", path)
 			}
 		}
 		return
@@ -360,7 +360,7 @@ func (s *Server) handleList(w http.ResponseWriter, req *http.Request, adapter ob
 	}
 	defer stream.Close()
 
-	writeStreamedListResponse(w, adapter, "list", stream)
+	writeStreamedListResponse(req.Context(), w, adapter, "list", stream)
 }
 
 type listItemStream interface {
@@ -397,14 +397,14 @@ func (s *listResultStream) Continue() string {
 	return s.result.Continue
 }
 
-func writeStreamedListResponse(w http.ResponseWriter, adapter objectAdapter, operation string, stream listItemStream) {
+func writeStreamedListResponse(ctx context.Context, w http.ResponseWriter, adapter objectAdapter, operation string, stream listItemStream) {
 	headerWritten, err := streamListResponse(w, adapter, stream)
 	if err != nil {
 		if !headerWritten {
 			writeStatusError(w, err)
 			return
 		}
-		log.Printf("sessionserver: error streaming %s %s response: %v", adapter.Kind(), operation, err)
+		scoped.Log(ctx).Error(err, "error streaming response", "kind", adapter.Kind(), "operation", operation)
 	}
 }
 
@@ -554,7 +554,7 @@ func streamWatchEvents(ctx context.Context, w http.ResponseWriter, stream *Watch
 		if nextErr != nil {
 			status := statusFromError(nextErr)
 			if err := encodeWatchEvent(encoder, flusher, watch.Error, &status); err != nil {
-				log.Printf("sessionserver: error writing watch error event: %v", err)
+				scoped.Log(ctx).Error(err, "error writing watch error event")
 			}
 			return
 		}
@@ -663,7 +663,7 @@ func (s *Server) handleDeleteCollection(w http.ResponseWriter, req *http.Request
 		writeStatusError(w, err)
 		return
 	}
-	writeStreamedListResponse(w, adapter, "delete collection", &listResultStream{result: result})
+	writeStreamedListResponse(req.Context(), w, adapter, "delete collection", &listResultStream{result: result})
 }
 
 func parseListOptions(namespace string, query url.Values) (ListOptions, error) {
@@ -778,7 +778,7 @@ func writeJSON(w http.ResponseWriter, statusCode int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 	if _, err := w.Write(encoded); err != nil {
-		log.Printf("sessionserver: error writing JSON response: %v", err)
+		scoped.Log(context.Background()).Error(err, "error writing JSON response")
 	}
 }
 

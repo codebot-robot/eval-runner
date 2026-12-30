@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -33,6 +32,7 @@ import (
 	"time"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1466,12 +1466,12 @@ func randomNameSuffix() (string, error) {
 
 func rollbackTx(tx *sql.Tx) {
 	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-		log.Printf("sessionserver: error rolling back sqlite transaction: %v", err)
+		scoped.Log(context.Background()).Error(err, "error rolling back sqlite transaction")
 	}
 }
 
 func closeRows(rows *sql.Rows) {
 	if err := rows.Close(); err != nil {
-		log.Printf("sessionserver: error closing sqlite rows: %v", err)
+		scoped.Log(context.Background()).Error(err, "error closing sqlite rows")
 	}
 }
