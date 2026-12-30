@@ -168,8 +168,13 @@ func TestEstimateHistory_TasksAndEvalSets(t *testing.T) {
 	if taskA.EvalSet != "cluster-set" {
 		t.Errorf("task-a EvalSet = %q, want cluster-set", taskA.EvalSet)
 	}
-	if taskA.ExpectedDurationSeconds != 34 {
-		t.Errorf("task-a ExpectedDurationSeconds = %v, want 34", taskA.ExpectedDurationSeconds)
+	if taskA.ExpectedDurationSeconds != 34 || taskA.ExpectedSampleDurationSeconds != 34 {
+		t.Errorf("task-a durations = (eval=%v, sample=%v), want (34, 34)", taskA.ExpectedDurationSeconds, taskA.ExpectedSampleDurationSeconds)
+	}
+	multiSampleRun := makeHistoryRun("base-multi", repoURL, "main", model, baseTime.Add(4*time.Hour), v1alpha1.RunPhaseCompleted,
+		[]v1alpha1.EvalStatus{timedTask("task-multi", "", v1alpha1.EvalPhaseCompleted, run3Time, 90*time.Second, 3, 2)}, nil)
+	if multiEstimate := EstimateHistory([]*v1alpha1.Run{multiSampleRun}, HistoryEstimateOptions{Repository: repository, Branch: "main", Model: model}).Eval("task-multi"); multiEstimate.ExpectedDurationSeconds != 90 || multiEstimate.ExpectedSampleDurationSeconds != 30 {
+		t.Errorf("task-multi durations = (eval=%v, sample=%v), want (90, 30)", multiEstimate.ExpectedDurationSeconds, multiEstimate.ExpectedSampleDurationSeconds)
 	}
 	if math.Abs(taskA.FailureLikelihood-0.2) > 1e-9 || taskA.Samples != 3 || taskA.Failures != 0 {
 		t.Errorf("task-a failure stats = (likelihood=%v, samples=%d, failures=%d), want (0.2, 3, 0)", taskA.FailureLikelihood, taskA.Samples, taskA.Failures)

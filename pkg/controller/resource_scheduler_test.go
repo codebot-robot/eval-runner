@@ -50,14 +50,14 @@ func TestResourceSlotRanking_Pure(t *testing.T) {
 	backfillRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-1-bf", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "1", LabelRole: RoleCandidateBackfill}}, Spec: v1alpha1.RunSpec{SampleRange: &v1alpha1.SampleRange{Start: 1, End: 1}}}
 	topUpRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "topup-3", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main", consumer.LabelTopUp: "3"}}}
 
-	prMatchedAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityMatched, 0, false)
-	prAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityAlways, 0, false)
-	prUnmatchedAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityUnmatched, 0, false)
-	baseAction := reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false)
-	headAction := reconciler.buildEvalAction(headRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false)
-	backfillAction := reconciler.buildEvalAction(backfillRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityMatched, 0, false)
-	topUpAction := reconciler.buildEvalAction(topUpRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false)
-	if prUnknown := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false); prMatchedAction.Origin != scheduler.OriginPullRequestMatched || prAction.Origin != scheduler.OriginPullRequest || prUnknown.Origin != scheduler.OriginPullRequest || prUnmatchedAction.Origin != scheduler.OriginPullRequestUnmatched ||
+	prMatchedAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityMatched, nil, 0, false)
+	prAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityAlways, nil, 0, false)
+	prUnmatchedAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityUnmatched, nil, 0, false)
+	baseAction := reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", nil, 0, false)
+	headAction := reconciler.buildEvalAction(headRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", nil, 0, false)
+	backfillAction := reconciler.buildEvalAction(backfillRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityMatched, nil, 0, false)
+	topUpAction := reconciler.buildEvalAction(topUpRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", nil, 0, false)
+	if prUnknown := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", nil, 0, false); prMatchedAction.Origin != scheduler.OriginPullRequestMatched || prAction.Origin != scheduler.OriginPullRequest || prUnknown.Origin != scheduler.OriginPullRequest || prUnmatchedAction.Origin != scheduler.OriginPullRequestUnmatched ||
 		scheduler.Score(prMatchedAction).ROI <= scheduler.Score(prAction).ROI || scheduler.Score(prAction).ROI <= scheduler.Score(prUnmatchedAction).ROI || scheduler.Score(prUnmatchedAction).ROI <= scheduler.Score(headAction).ROI {
 		t.Fatalf("unexpected PR affinity mapping/ROI: matched=%s always=%s unknown=%s unmatched=%s", prMatchedAction.Origin, prAction.Origin, prUnknown.Origin, prUnmatchedAction.Origin)
 	}
@@ -181,10 +181,10 @@ func TestWarmSandboxYield_Pure(t *testing.T) {
 	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "1"}}}
 	baseRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}}
 
-	warmHigh := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 300, true))
-	warmLow := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k2", SamplesDone: 4}, manifestEval, "", 300, true))
-	coldPRFast := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false))
-	coldPRSlow := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 300, false))
+	warmHigh := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", nil, 300, true))
+	warmLow := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k2", SamplesDone: 4}, manifestEval, "", nil, 300, true))
+	coldPRFast := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", nil, 0, false))
+	coldPRSlow := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", nil, 300, false))
 	if warmHigh.MarginalCost != 120 || coldPRSlow.ROI >= warmHigh.ROI || coldPRFast.ROI <= warmHigh.ROI {
 		t.Fatalf("unexpected warm/cold ROI: warmHigh=(cost=%.0f roi=%.5f) coldSlow=%.5f coldFast=%.5f", warmHigh.MarginalCost, warmHigh.ROI, coldPRSlow.ROI, coldPRFast.ROI)
 	}
@@ -366,7 +366,7 @@ func TestResourceSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 	reconciler := &RunReconciler{InstanceID: "inst-1", Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{MaxParallelEvals: 4, GlobalMaxParallelEvals: 4, MaxParallelKindSandboxes: 2, ImageRegistry: "registry.example.com/evals"}}
 	dindPool, _ := reconciler.newResourceScheduler(baseRun).poolByName(resourcePoolDinD)
 	sandboxes := map[string]sandboxv1beta1.Sandbox{"has-sandbox": {ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{discovery.AnnotationControllerInstance: "inst-1"}}}}
-	ranked := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes, nil)
+	ranked := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes, nil, nil)
 	if len(ranked.Ranked) != 3 || len(ranked.Skipped) != 1 || ranked.Skipped[0].Action.ID != "eval-runner/base-run/prebuild/p-zero" {
 		t.Fatalf("rank = (%d ranked, %+v skipped), want 3 ranked and [p-zero] skipped", len(ranked.Ranked), ranked.Skipped)
 	}
@@ -374,7 +374,7 @@ func TestResourceSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 		t.Fatalf("top action = %+v, want p-many with cold(60) then warm", many)
 	}
 	baseRun.Status.Prebuilds[0].Phase = v1alpha1.PrebuildPhaseCompleted
-	if after := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes, nil); len(after.Ranked) != 3 || after.Ranked[2].Action.ID != "eval-runner/base-run/prebuild/p-one" {
+	if after := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes, nil, nil); len(after.Ranked) != 3 || after.Ranked[2].Action.ID != "eval-runner/base-run/prebuild/p-one" {
 		t.Fatalf("after base complete: ranked = %+v, want 3 including needs-base", after.Ranked)
 	}
 
@@ -475,12 +475,12 @@ func TestPooledResourceScheduling(t *testing.T) {
 	ctx := scoped.WithLog(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 1}))
 	poolScheduler := reconciler.newResourceScheduler(baseline)
 	_, releaseSandbox, errSandbox := poolScheduler.reserveEvalSlots(ctx, basePlan, 4)
-	allowedFirst, releaseFirst, errFirst := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[0], baseManifest.Evals[0], "", 0, false))
-	allowedSecond, releaseSecond, errSecond := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[1], baseManifest.Evals[1], "", 0, false))
-	evalSetAction, ok := reconciler.evalSetBootAction(baseline, basePlan, "gke-set", &evalSetPool{taskSetName: "gke-set"}, nil, 0, nil)
+	allowedFirst, releaseFirst, errFirst := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[0], baseManifest.Evals[0], "", nil, 0, false))
+	allowedSecond, releaseSecond, errSecond := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[1], baseManifest.Evals[1], "", nil, 0, false))
+	evalSetAction, ok := reconciler.evalSetBootAction(baseline, basePlan, "gke-set", &evalSetPool{taskSetName: "gke-set"}, nil, 0, nil, nil)
 	allowedCluster, releaseCluster, errCluster := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, evalSetAction)
 	baselineRunListCalls := runListCalls
-	allowedPR, releasePR, errPR := reconciler.newResourceScheduler(prRun).reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, reconciler.buildEvalAction(prRun, prRun.Status.Evals[1], prManifest.Evals[1], "", 0, false))
+	allowedPR, releasePR, errPR := reconciler.newResourceScheduler(prRun).reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, reconciler.buildEvalAction(prRun, prRun.Status.Evals[1], prManifest.Evals[1], "", nil, 0, false))
 	combineReleases([]func(){releaseSandbox, releaseFirst, releaseSecond, releaseCluster, releasePR})()
 	if joined := strings.Join(logs, "\n"); errSandbox != nil || errFirst != nil || errSecond != nil || errCluster != nil || errPR != nil || !ok || !allowedFirst || allowedSecond || allowedCluster || !allowedPR || baselineRunListCalls != 1 || !strings.Contains(joined, "gcp-project") || !strings.Contains(joined, "waiting eval-runner/pr-42/eval/pr-gcp") || !strings.Contains(joined, "gke-cluster") || !strings.Contains(joined, "waiting eval-runner/pr-42/eval/pr-gke") {
 		t.Fatalf("gating=(first:%v second:%v cluster:%v pr:%v ok:%v runLists:%d errs:%v/%v/%v/%v/%v logs:%q)", allowedFirst, allowedSecond, allowedCluster, allowedPR, ok, baselineRunListCalls, errSandbox, errFirst, errSecond, errCluster, errPR, joined)
@@ -576,7 +576,7 @@ func TestResourceScheduling_PullRequestAffinity(t *testing.T) {
 	}
 	prebuildRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-10-prebuild", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "10"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Prebuilds: []v1alpha1.PrebuildStatus{{Name: "prebuild-unmatched", Phase: v1alpha1.PrebuildPhasePending}, {Name: "prebuild-matched", Phase: v1alpha1.PrebuildPhasePending}}, Evals: []v1alpha1.EvalStatus{{ID: "e-unmatched", Phase: v1alpha1.EvalPhasePending}, {ID: "e-matched", Phase: v1alpha1.EvalPhasePending}}}}
 	dindPool, _ := reconciler.newResourceScheduler(prebuildRun).poolByName(resourcePoolDinD)
-	if prebuildRank := reconciler.collectPendingPrebuildRank(prebuildRun, buildEvalSetPlan(prebuildManifest), dindPool, nil, nil, map[string]string{"e-matched": v1alpha1.ComparisonEvalAffinityMatched, "e-unmatched": v1alpha1.ComparisonEvalAffinityUnmatched}); len(prebuildRank.Ranked) != 2 || prebuildRank.Ranked[0].Action.ID != "eval-runner/pr-10-prebuild/prebuild/prebuild-matched" || prebuildRank.Ranked[0].ROI <= prebuildRank.Ranked[1].ROI {
+	if prebuildRank := reconciler.collectPendingPrebuildRank(prebuildRun, buildEvalSetPlan(prebuildManifest), dindPool, nil, nil, map[string]string{"e-matched": v1alpha1.ComparisonEvalAffinityMatched, "e-unmatched": v1alpha1.ComparisonEvalAffinityUnmatched}, nil); len(prebuildRank.Ranked) != 2 || prebuildRank.Ranked[0].Action.ID != "eval-runner/pr-10-prebuild/prebuild/prebuild-matched" || prebuildRank.Ranked[0].ROI <= prebuildRank.Ranked[1].ROI {
 		t.Fatalf("prebuild affinity ranking = %+v, want prebuild-matched first", prebuildRank.Ranked)
 	}
 
@@ -636,7 +636,7 @@ func TestRankPendingEvals_WithinRun(t *testing.T) {
 		"a-equal": v1alpha1.ComparisonEvalAffinityAlways, "slow-matched": v1alpha1.ComparisonEvalAffinityMatched,
 		"fast-matched": v1alpha1.ComparisonEvalAffinityMatched, "sampled-matched": v1alpha1.ComparisonEvalAffinityMatched,
 	}
-	ranked := pureReconciler.rankPendingEvals(prRun, input, pureManifest, affinities, true)
+	ranked := pureReconciler.rankPendingEvals(prRun, input, pureManifest, affinities, nil, true)
 	gotIDs := make([]string, len(ranked))
 	for i, evalStatus := range ranked {
 		gotIDs[i] = evalStatus.ID
@@ -663,7 +663,7 @@ func TestRankPendingEvals_WithinRun(t *testing.T) {
 	}
 	if allocations := pureReconciler.planSlotAllocations(slotRun, buildEvalSetPlan(slotManifest), evalSlotBudget{totalSlots: 2, plainSlots: 2, kindSlots: 1}, map[string]string{
 		"standalone-plain": v1alpha1.ComparisonEvalAffinityUnmatched, "standalone-kind": v1alpha1.ComparisonEvalAffinityMatched,
-	}); allocations.standaloneSlots != 1 || allocations.standaloneKindSlots != 1 {
+	}, nil); allocations.standaloneSlots != 1 || allocations.standaloneKindSlots != 1 {
 		t.Fatalf("planSlotAllocations = %+v, want standaloneSlots=1 standaloneKindSlots=1", allocations)
 	}
 
@@ -955,7 +955,7 @@ func TestResourceScheduler_IsolatedPlainAndDinDPools(t *testing.T) {
 		t.Fatalf("mixed reserve with saturated plain = (%+v, %v), want total=2 plain=0 kind=2", mixedBudget, err)
 	}
 	releaseMixed()
-	alloc := reconciler.planSlotAllocations(mixedRun, mixedPlan, mixedBudget, nil)
+	alloc := reconciler.planSlotAllocations(mixedRun, mixedPlan, mixedBudget, nil, nil)
 	if !slices.Equal(alloc.taskSetBootOrder, []string{"kind-set"}) || alloc.standaloneSlots != 1 || alloc.standalonePlainSlots != 0 || alloc.standaloneKindSlots != 1 {
 		t.Fatalf("mixed planSlotAllocations(plain=0, kind=2) = %+v, want kind-set boot + 1 standalone kind", alloc)
 	}
@@ -1029,5 +1029,161 @@ func TestResourceScheduler_IsolatedPlainAndDinDPools(t *testing.T) {
 	}
 	if err := reconciler.Client.Get(ctx, client.ObjectKeyFromObject(warmKind), &sandboxv1beta1.Sandbox{}); err != nil {
 		t.Fatalf("expected warm-kind preserved, err=%v", err)
+	}
+}
+
+func TestResourceScheduler_HistoricalUncertaintyAndLatency(t *testing.T) {
+	scheme := setupScheme(t)
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	baseTime := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	timedEval := func(id string, duration time.Duration, samples, successes int) v1alpha1.EvalStatus {
+		start, end := metav1.NewTime(baseTime), metav1.NewTime(baseTime.Add(duration))
+		return v1alpha1.EvalStatus{ID: id, Phase: v1alpha1.EvalPhaseCompleted, Samples: samples, Successes: successes, StartedAt: &start, FinishedAt: &end}
+	}
+	makeHistoryRun := func(name, branch, model string, commitAt time.Time, evals ...v1alpha1.EvalStatus) *v1alpha1.Run {
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: "eval-runner", CreationTimestamp: metav1.NewTime(commitAt),
+				Labels:      map[string]string{consumer.LabelTargetRepo: "org_repo", consumer.LabelBranch: branch},
+				Annotations: map[string]string{consumer.AnnotationCommitTime: commitAt.Format(time.RFC3339)},
+			},
+			Spec:   v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/org/repo.git", Commit: name}, Model: model},
+			Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: evals},
+		}
+	}
+	// Multi-sample historical runs: 3 samples in 90s => 30s/sample, 3 samples in 900s => 300s/sample.
+	historyRun1 := makeHistoryRun("hist-1", "main", "model-a", baseTime.Add(-2*time.Hour),
+		timedEval("fast-noisy", 90*time.Second, 3, 2), timedEval("fast-settled", 90*time.Second, 3, 3),
+		timedEval("slow-noisy", 900*time.Second, 3, 2), timedEval("slow-settled", 900*time.Second, 3, 3),
+	)
+	historyRun1.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{{
+		Name:   "boot-set",
+		Timing: &v1alpha1.EvalSetTimingSummary{Setup: &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 45000}},
+	}}
+	historyRun2 := makeHistoryRun("hist-2", "main", "model-a", baseTime.Add(-time.Hour),
+		timedEval("fast-noisy", 90*time.Second, 3, 1), timedEval("fast-settled", 90*time.Second, 3, 3),
+		timedEval("slow-noisy", 900*time.Second, 3, 1), timedEval("slow-settled", 900*time.Second, 3, 3),
+	)
+	otherBranch := makeHistoryRun("hist-other", "release", "model-a", baseTime.Add(-30*time.Minute),
+		timedEval("fast-settled", 1000*time.Second, 2, 1),
+	)
+	manifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{
+		{ID: "slow-settled", Resources: kindResources}, {ID: "slow-noisy", Resources: kindResources},
+		{ID: "fast-settled", Resources: kindResources}, {ID: "fast-noisy", Resources: kindResources},
+		{ID: "unseen", Resources: kindResources},
+	}}
+	plan := buildEvalSetPlan(manifest)
+
+	baseRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "base-cur", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelTargetRepo: "org_repo", consumer.LabelBranch: "main"}},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/org/repo.git", Commit: "cur"}, Model: "model-a", SampleRange: &v1alpha1.SampleRange{Start: 1, End: 1}},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{
+			{ID: "slow-settled", Phase: v1alpha1.EvalPhasePending}, {ID: "slow-noisy", Phase: v1alpha1.EvalPhasePending},
+			{ID: "fast-settled", Phase: v1alpha1.EvalPhasePending}, {ID: "fast-noisy", Phase: v1alpha1.EvalPhasePending},
+			{ID: "unseen", Phase: v1alpha1.EvalPhasePending},
+		}},
+	}
+	settledRun := baseRun.DeepCopy()
+	settledRun.Name = "base-settled"
+	settledRun.Status.Evals = []v1alpha1.EvalStatus{{ID: "slow-settled", Phase: v1alpha1.EvalPhasePending}}
+	noisyRun := baseRun.DeepCopy()
+	noisyRun.Name = "base-noisy"
+	noisyRun.Status.Evals = []v1alpha1.EvalStatus{{ID: "fast-noisy", Phase: v1alpha1.EvalPhasePending}}
+	prRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelTargetRepo: "org_repo", consumer.LabelPR: "42"}},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/forkuser/repo.git", Commit: "prsha"}, Model: "model-a", SampleRange: &v1alpha1.SampleRange{Start: 1, End: 1}},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "fast-settled", Phase: v1alpha1.EvalPhasePending}}},
+	}
+
+	runListCalls := 0
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(historyRun1, historyRun2, otherBranch, baseRun, settledRun, noisyRun).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, underlying client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*v1alpha1.RunList); ok {
+				runListCalls++
+			}
+			return underlying.List(ctx, list, opts...)
+		},
+	}).Build()
+	reconciler := &RunReconciler{Client: kubeClient, SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{MaxParallelEvals: 4, MaxParallelKindSandboxes: 1}}
+	for _, run := range []*v1alpha1.Run{baseRun, settledRun, noisyRun, prRun} {
+		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	}
+	ctx := t.Context()
+
+	// 1. Within-run ranking, per-sample cost scaling, commandless setup timing, and branch/PR prior gating.
+	poolScheduler := reconciler.newResourceScheduler(baseRun)
+	history := poolScheduler.historyForRun(ctx, baseRun)
+	if history == nil || history.RunCount != 2 || runListCalls != 1 {
+		t.Fatalf("historyForRun = (%+v, runListCalls=%d), want RunCount=2 and 1 RunList", history, runListCalls)
+	}
+	ranked := reconciler.rankPendingEvals(baseRun, baseRun.Status.Evals, plan.manifestTasksByID, nil, history, false)
+	gotIDs := make([]string, len(ranked))
+	for i, evalStatus := range ranked {
+		gotIDs[i] = evalStatus.ID
+	}
+	wantIDs := []string{"unseen", "fast-noisy", "fast-settled", "slow-noisy", "slow-settled"}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("rankPendingEvals = %v, want %v", gotIDs, wantIDs)
+	}
+	unseenAction := reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "unseen"}, plan.manifestTasksByID["unseen"], "", history, 0, false)
+	noisyAction := reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "fast-noisy"}, plan.manifestTasksByID["fast-noisy"], "", history, 0, false)
+	if unseenAction.ExecutionCost != 120 || unseenAction.PriorSamples != 0 || unseenAction.ObservedRate != nil ||
+		noisyAction.ExecutionCost != 30 || noisyAction.PriorSamples != 6 || noisyAction.ObservedRate == nil || *noisyAction.ObservedRate != 0.5 {
+		t.Fatalf("unexpected actions: unseen=%+v noisy=%+v", unseenAction, noisyAction)
+	}
+	multiSampleRun := baseRun.DeepCopy()
+	multiSampleRun.Spec.SampleRange = &v1alpha1.SampleRange{Start: 1, End: 4}
+	if multiSampleAction := reconciler.buildEvalAction(multiSampleRun, v1alpha1.EvalStatus{ID: "fast-noisy"}, plan.manifestTasksByID["fast-noisy"], "", history, 0, false); multiSampleAction.ExecutionCost != 120 {
+		t.Fatalf("multi-sample ExecutionCost = %v, want 120 (4 * 30s/sample)", multiSampleAction.ExecutionCost)
+	}
+	if setupCost := reconciler.evalSetSetupCost(v1alpha1.ManifestEvalSet{Name: "boot-set"}, nil, history); setupCost != 45 {
+		t.Fatalf("evalSetSetupCost without SetupCommand = %v, want 45 from history", setupCost)
+	}
+	topUpRun := baseRun.DeepCopy()
+	topUpRun.Labels[consumer.LabelTopUp] = "2"
+	topUpRun.Spec.SampleRange = &v1alpha1.SampleRange{Start: 4, End: 4}
+	if topUpAction := reconciler.buildEvalAction(topUpRun, v1alpha1.EvalStatus{ID: "fast-settled"}, plan.manifestTasksByID["fast-settled"], "", history, 0, false); topUpAction.ExistingSamples != 3 || topUpAction.PriorSamples != 3 {
+		t.Fatalf("topUp action = (existing=%d prior=%g), want (3, 3)", topUpAction.ExistingSamples, topUpAction.PriorSamples)
+	}
+	branchlessBaseline := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "base-pr-pair", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelTargetRepo: "org_repo", LabelRole: RoleBaseline}},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/org/repo.git", Commit: "basesha"}, Model: "model-a", SampleRange: &v1alpha1.SampleRange{Start: 1, End: 1}},
+	}
+	branchlessAction := reconciler.buildEvalAction(branchlessBaseline, v1alpha1.EvalStatus{ID: "fast-settled"}, plan.manifestTasksByID["fast-settled"], "", poolScheduler.historyForRun(ctx, branchlessBaseline), 0, false)
+	if branchlessAction.ExecutionCost != 30 || branchlessAction.PriorSamples != 0 || branchlessAction.ObservedRate != nil {
+		t.Fatalf("branchless baseline action = %+v, want cost=30 and no branch prior", branchlessAction)
+	}
+	prMatchedAction := reconciler.buildEvalAction(prRun, prRun.Status.Evals[0], plan.manifestTasksByID["fast-settled"], v1alpha1.ComparisonEvalAffinityMatched, poolScheduler.historyForRun(ctx, prRun), 0, false)
+	if prMatchedAction.ExecutionCost != 30 || prMatchedAction.PriorSamples != 0 || prMatchedAction.ObservedRate != nil || scheduler.Score(prMatchedAction).ROI <= scheduler.Score(unseenAction).ROI {
+		t.Fatalf("PR matched action = %+v (roi=%.5f vs unseen=%.5f), want measured cost=30, no branch prior, and higher ROI", prMatchedAction, scheduler.Score(prMatchedAction).ROI, scheduler.Score(unseenAction).ROI)
+	}
+
+	// 2. Slot arbitration reuses the single RunList call: fast/noisy branch run beats slow/settled branch run, and PR-matched still beats branch runs.
+	settledScheduler := reconciler.newResourceScheduler(settledRun)
+	runListCalls = 0
+	_ = settledScheduler.historyForRun(ctx, settledRun)
+	budgetSettled, releaseSettled, err := settledScheduler.reserveEvalSlots(ctx, plan, 4)
+	releaseSettled()
+	if err != nil || budgetSettled.kindSlots != 0 || runListCalls != 1 {
+		t.Fatalf("settled reserve = (kind=%d, runListCalls=%d, err=%v), want (0, 1, nil)", budgetSettled.kindSlots, runListCalls, err)
+	}
+	if err := kubeClient.Delete(ctx, baseRun); err != nil {
+		t.Fatal(err)
+	}
+	budgetNoisy, releaseNoisy, err := reconciler.newResourceScheduler(noisyRun).reserveEvalSlots(ctx, plan, 4)
+	releaseNoisy()
+	if err != nil || budgetNoisy.kindSlots != 1 {
+		t.Fatalf("noisy reserve against settled = (kind=%d, err=%v), want (1, nil)", budgetNoisy.kindSlots, err)
+	}
+	if err := kubeClient.Create(ctx, prRun); err != nil {
+		t.Fatal(err)
+	}
+	reconciler.setCachedEvalAffinity(prRun.Namespace+"/"+prRun.Name, map[string]string{"fast-settled": v1alpha1.ComparisonEvalAffinityMatched})
+	budgetNoisyVsPR, releaseNoisyVsPR, err := reconciler.newResourceScheduler(noisyRun).reserveEvalSlots(ctx, plan, 4)
+	releaseNoisyVsPR()
+	budgetPR, releasePR, errPR := reconciler.newResourceScheduler(prRun).reserveEvalSlots(ctx, plan, 4)
+	releasePR()
+	if err != nil || errPR != nil || budgetNoisyVsPR.kindSlots != 0 || budgetPR.kindSlots != 1 {
+		t.Fatalf("PR vs noisy arbitration = (noisy=%d pr=%d errs=%v/%v), want (0, 1)", budgetNoisyVsPR.kindSlots, budgetPR.kindSlots, err, errPR)
 	}
 }
