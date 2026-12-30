@@ -22,10 +22,10 @@ import (
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 )
 
 const defaultSandboxClientIdleTTL = 10 * time.Minute
@@ -111,7 +111,7 @@ func (c *SandboxClientCache) loggerFor(ctx context.Context) logr.Logger {
 	if c.logger.GetSink() != nil {
 		return c.logger
 	}
-	return log.Log
+	return scoped.Log(context.Background())
 }
 
 // Get returns a cached client for key, dialing a fresh one via dial on a cache miss

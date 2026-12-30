@@ -31,7 +31,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
-	"sigs.k8s.io/controller-runtime/pkg/log"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 )
 
 const gitMirrorMaxArchiveBytes = int64(128 * 1024 * 1024)
@@ -229,14 +229,14 @@ func (mirror *GitMirror) streamArchiveToSandbox(ctx context.Context, targetClien
 	go func() {
 		archiveErr := mirror.Archive(streamCtx, repositoryURL, commit, archivePaths, pipeWriter)
 		if closeErr := pipeWriter.CloseWithError(archiveErr); closeErr != nil {
-			log.FromContext(ctx).V(1).Info("failed to close git-mirror archive pipe writer", "error", closeErr)
+			scoped.Log(ctx).V(1).Info("failed to close git-mirror archive pipe writer", "error", closeErr)
 		}
 		archiveErrCh <- archiveErr
 	}()
 
 	writeErr := targetClient.WriteFileFrom(streamCtx, tempArchiveName, pipeReader, 0o600)
 	if closeErr := pipeReader.CloseWithError(writeErr); closeErr != nil {
-		log.FromContext(ctx).V(1).Info("failed to close git-mirror archive pipe reader", "error", closeErr)
+		scoped.Log(ctx).V(1).Info("failed to close git-mirror archive pipe reader", "error", closeErr)
 	}
 	if writeErr != nil {
 		cancelStream()
@@ -260,7 +260,7 @@ func cleanupTargetSandboxFile(ctx context.Context, targetClient sandboxclient.Cl
 	if _, removeErr := targetClient.Execute(cleanupCtx, sandboxclient.ProcessConfig{
 		Command: []string{"rm", "-f", "--", filePath},
 	}); removeErr != nil {
-		log.FromContext(ctx).V(1).Info("failed to remove temporary sandbox archive", "path", filePath, "error", removeErr)
+		scoped.Log(ctx).V(1).Info("failed to remove temporary sandbox archive", "path", filePath, "error", removeErr)
 	}
 }
 
@@ -270,13 +270,13 @@ func (mirror *GitMirror) cleanupArchiveFile(ctx context.Context, liveClient sand
 	if liveClient == nil {
 		reconnected, err := mirror.ensureCachedClient(cleanupCtx)
 		if err != nil {
-			log.FromContext(ctx).V(1).Info("skipping temporary git-mirror archive cleanup", "path", archiveAbsolutePath, "error", err)
+			scoped.Log(ctx).V(1).Info("skipping temporary git-mirror archive cleanup", "path", archiveAbsolutePath, "error", err)
 			return
 		}
 		liveClient = reconnected.Client()
 	}
 	if _, removeErr := liveClient.Execute(cleanupCtx, sandboxclient.ProcessConfig{Command: []string{"rm", "-f", "--", archiveAbsolutePath}}); removeErr != nil {
-		log.FromContext(ctx).V(1).Info("failed to remove temporary git-mirror archive", "path", archiveAbsolutePath, "error", removeErr)
+		scoped.Log(ctx).V(1).Info("failed to remove temporary git-mirror archive", "path", archiveAbsolutePath, "error", removeErr)
 	}
 }
 

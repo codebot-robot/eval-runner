@@ -30,6 +30,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -39,7 +40,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 type prebuildReconcileResult struct {
@@ -286,7 +286,7 @@ func (r *RunReconciler) ensurePrebuildAuthToken(ctx context.Context, run *v1alph
 func (r *RunReconciler) cleanupPrebuildAuthToken(ctx context.Context, runNamespace, runName, prebuildName string, sandboxKey types.NamespacedName) {
 	r.deleteAuthToken(sandboxKey.String())
 	if err := r.pki().DeleteServerCertSecret(ctx, sandboxKey.Name); err != nil {
-		logger := log.FromContext(ctx)
+		logger := scoped.Log(ctx)
 		logger.V(1).Info("Failed to delete prebuild server cert secret", "sandbox", sandboxKey.Name, "error", err)
 	}
 	if runNamespace == "" {
@@ -299,7 +299,7 @@ func (r *RunReconciler) cleanupPrebuildAuthToken(ctx context.Context, runNamespa
 		},
 	}
 	if err := r.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
-		logger := log.FromContext(ctx)
+		logger := scoped.Log(ctx)
 		logger.V(1).Info("Failed to delete prebuild auth secret", "secret", secret.Name, "error", err)
 	}
 }
@@ -585,7 +585,7 @@ func (r *RunReconciler) reconcilePrebuilds(
 		return result, nil
 	}
 
-	logger := log.FromContext(ctx).WithValues("run", run.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name)
 
 	var prebuildSandboxList sandboxv1beta1.SandboxList
 	if err := r.List(ctx, &prebuildSandboxList, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
@@ -746,7 +746,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 	maxMessageBytes int,
 	deferSandboxLaunch bool,
 ) prebuildChildOutcome {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "prebuild", prebuildStatus.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "prebuild", prebuildStatus.Name)
 	outcome := prebuildChildOutcome{prebuildName: prebuildStatus.Name}
 	setUpdate := func(update prebuildUpdate) prebuildChildOutcome {
 		outcome.update = &update
@@ -947,7 +947,7 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 	gracePeriod time.Duration,
 	maxMessageBytes int,
 ) prebuildChildOutcome {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "prebuild", prebuildStatus.Name)
+	logger := scoped.Log(ctx).WithValues("run", run.Name, "prebuild", prebuildStatus.Name)
 	outcome := prebuildChildOutcome{prebuildName: prebuildStatus.Name}
 	var newlyBoundPodUID string
 
@@ -1214,7 +1214,7 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 }
 
 func (r *RunReconciler) cleanupPrebuildSandbox(ctx context.Context, runNamespace, runName string, target prebuildCleanupTarget) {
-	logger := log.FromContext(ctx).WithValues("run", runName, "prebuild", target.prebuildName)
+	logger := scoped.Log(ctx).WithValues("run", runName, "prebuild", target.prebuildName)
 	sandbox := target.sandbox
 	if sandbox == nil {
 		sandboxName := discovery.PrebuildSandboxNameForRun(runName, target.prebuildName)

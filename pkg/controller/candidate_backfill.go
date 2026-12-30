@@ -26,13 +26,13 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // defaultCandidateBackfillMaxEvals caps evals per backfill Run so spare capacity is consumed in bounded waves.
@@ -80,7 +80,7 @@ func (r *ComparisonReconciler) reconcileCandidateOnlyBackfill(
 	baselineManifest, baselineErr := r.loadManifest(ctx, baselineRun, nil)
 	if candidateErr != nil || baselineErr != nil || candidateManifest == nil || baselineManifest == nil {
 		if err := errors.Join(candidateErr, baselineErr); err != nil {
-			log.FromContext(ctx).V(1).Info("skipping candidate backfill: failed loading manifests", "comparison", comparison.Name, "error", err)
+			scoped.Log(ctx).V(1).Info("skipping candidate backfill: failed loading manifests", "comparison", comparison.Name, "error", err)
 		}
 		return nil
 	}
@@ -156,7 +156,7 @@ func (r *ComparisonReconciler) reconcileCandidateOnlyBackfill(
 		}
 		return fmt.Errorf("failed creating candidate backfill run %q: %w", runName, err)
 	}
-	log.FromContext(ctx).Info("created candidate-only backfill run", "comparison", comparison.Name, "run", runName, "pr", pullRequestNumber, "headSHA", headSHA, "evals", len(remaining))
+	scoped.Log(ctx).Info("created candidate-only backfill run", "comparison", comparison.Name, "run", runName, "pr", pullRequestNumber, "headSHA", headSHA, "evals", len(remaining))
 	return nil
 }
 

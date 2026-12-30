@@ -34,7 +34,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -45,6 +44,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/replay"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 )
 
 const (
@@ -282,7 +282,7 @@ func (r *SessionMessageReconciler) loggerFromContext(ctx context.Context) logr.L
 	if r.Logger.GetSink() != nil {
 		return r.Logger
 	}
-	return log.FromContext(ctx)
+	return scoped.Log(context.Background())
 }
 
 func (r *SessionMessageReconciler) agentModelForSession(ctx context.Context, session *v1alpha1.Session) (agent.Model, error) {
@@ -575,7 +575,7 @@ func (r *SessionMessageReconciler) reconcileToolMessage(
 	session *v1alpha1.Session,
 	toolMessage *v1alpha1.SessionMessage,
 ) (ctrl.Result, error) {
-	logger := log.FromContext(ctx).WithValues("session", session.Name, "sessionMessage", toolMessage.Name)
+	logger := scoped.Log(ctx).WithValues("session", session.Name, "sessionMessage", toolMessage.Name)
 
 	assistantMessage, found, err := r.precedingAssistantMessage(ctx, session, toolMessage.Spec.Sequence)
 	if err != nil {

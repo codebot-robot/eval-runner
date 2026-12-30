@@ -32,6 +32,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,7 +42,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 func TestBranchHeadReporting_Lifecycle(t *testing.T) {
@@ -1249,7 +1249,7 @@ func TestBranchHeadReporting_Permanent403InProgressStopsRetrying(t *testing.T) {
 	}
 
 	sink := &testLogSink{}
-	ctx := logf.IntoContext(t.Context(), logr.New(sink))
+	ctx := scoped.WithLog(t.Context(), logr.New(sink))
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-fork-403"}}
 
 	// First reconcile hits 403, persists skipped message, logs concise INFO (no ERROR).
@@ -1390,7 +1390,7 @@ func TestBranchHeadReporting_Permanent403TerminalStopsRetrying(t *testing.T) {
 	}
 
 	sink := &testLogSink{}
-	ctx := logf.IntoContext(t.Context(), logr.New(sink))
+	ctx := scoped.WithLog(t.Context(), logr.New(sink))
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-terminal-403"}}
 
 	if _, err := reconciler.Reconcile(ctx, req); err != nil {

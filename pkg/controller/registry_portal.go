@@ -25,9 +25,9 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 )
 
@@ -156,7 +156,7 @@ func (g *RegistryGCRunnable) Start(ctx context.Context) error {
 			resetTicker()
 		case <-tickerChannel:
 			if err := g.RunOnce(ctx); err != nil && ctx.Err() == nil {
-				log.FromContext(ctx).Error(err, "periodic per-repository registry GC pass failed")
+				scoped.Log(ctx).Error(err, "periodic per-repository registry GC pass failed")
 			}
 		}
 	}
@@ -186,7 +186,7 @@ func (g *RegistryGCRunnable) RunOnce(ctx context.Context) error {
 		return err
 	}
 
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	pruneRegistry := g.PruneRegistry
 	if pruneRegistry == nil {
 		pruneRegistry = registryportal.PruneRegistry
@@ -309,7 +309,7 @@ func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Ru
 		return true, nil
 	}
 
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	ready, err := registryportal.ReconcileRepoRegistry(ctx, r.Client, repoKey, namespace, storageSize, logger)
 	if err != nil {
 		return false, err

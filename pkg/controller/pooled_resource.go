@@ -25,13 +25,13 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -509,7 +509,7 @@ func (r *RunReconciler) SyncPooledResourcesFromConfig(ctx context.Context) error
 	r.pooledResourceSyncMu.Lock()
 	defer r.pooledResourceSyncMu.Unlock()
 
-	if err := SyncPooledResourcesFromConfig(ctx, r.Client, r.uncachedReader(), r.controllerNamespace(), gcpPool, gkePool, log.FromContext(ctx)); err != nil {
+	if err := SyncPooledResourcesFromConfig(ctx, r.Client, r.uncachedReader(), r.controllerNamespace(), gcpPool, gkePool, scoped.Log(ctx)); err != nil {
 		return err
 	}
 	r.pooledResourcesSynced = true
@@ -539,7 +539,7 @@ func (r *RunReconciler) ensureConfigPooledResourcesSynced(ctx context.Context) e
 		r.pooledResourcesSyncedSignature = signature
 		return nil
 	}
-	if err := SyncPooledResourcesFromConfig(ctx, r.Client, r.uncachedReader(), r.controllerNamespace(), gcpPool, gkePool, log.FromContext(ctx)); err != nil {
+	if err := SyncPooledResourcesFromConfig(ctx, r.Client, r.uncachedReader(), r.controllerNamespace(), gcpPool, gkePool, scoped.Log(ctx)); err != nil {
 		return err
 	}
 	r.pooledResourcesSynced = true
@@ -699,7 +699,7 @@ func (r *RunReconciler) releasePooledResourceByKey(
 			if deleteErr := r.Delete(ctx, &latest, client.Preconditions{ResourceVersion: &latest.ResourceVersion}); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
 				return deleteErr
 			}
-			log.FromContext(ctx).Info("Deleted removed config-managed PooledResource on lease release",
+			scoped.Log(ctx).Info("Deleted removed config-managed PooledResource on lease release",
 				"namespace", latest.Namespace,
 				"name", latest.Name,
 				"type", latest.Spec.Type,
@@ -807,7 +807,7 @@ func (r *RunReconciler) reclaimOrphanedPooledResourcesFromList(
 	ctx context.Context,
 	items []v1alpha1.PooledResource,
 ) ([]v1alpha1.PooledResource, error) {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	runCache := make(map[string]*v1alpha1.Run)
 	var reclaimed []v1alpha1.PooledResource
 
@@ -1022,7 +1022,7 @@ func warmSandboxHoldsPooledResource(sandbox v1alpha1.EvalSetSandboxStatus, resou
 // periodically reclaims orphaned PooledResource leases and prunes removed config-managed CRs
 // until ctx is canceled.
 func (r *RunReconciler) StartPooledResourceReclaimer(ctx context.Context, interval time.Duration) error {
-	logger := log.FromContext(ctx).WithName("pooled-resource-reclaimer")
+	logger := scoped.Log(ctx).WithName("pooled-resource-reclaimer")
 	if interval <= 0 {
 		interval = defaultPooledResourceReclaimInterval
 	}

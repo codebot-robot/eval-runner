@@ -25,7 +25,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/affinity"
 	"github.com/gke-labs/eval-runner/pkg/github"
-	"sigs.k8s.io/controller-runtime/pkg/log"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 )
 
 var errGitHubClientUnavailable = errors.New("github client unavailable")
@@ -146,7 +146,7 @@ func doGitHubReadWithPublicFallback[T any](
 		return zero, errGitHubClientUnavailable
 	}
 	if primaryErr != nil {
-		log.FromContext(ctx).Info("authenticated GitHub lookup failed; retrying unauthenticated",
+		scoped.Log(ctx).Info("authenticated GitHub lookup failed; retrying unauthenticated",
 			"operation", operation, "repository", owner+"/"+repo, "pr", number, "error", primaryErr)
 	}
 	result, publicErr := call(publicClient)
@@ -198,7 +198,7 @@ func fetchPullRequestAffinitySignals(
 	number int,
 	hasPathSignals bool,
 ) cachedPRFiles {
-	logger := log.FromContext(ctx)
+	logger := scoped.Log(ctx)
 	var signals cachedPRFiles
 
 	if hasPathSignals || number > 0 {

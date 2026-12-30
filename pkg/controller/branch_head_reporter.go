@@ -27,12 +27,12 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 func (r *RunReconciler) gitHubAppSecret() string {
@@ -70,7 +70,7 @@ func (r *RunReconciler) logNoCredsOnce(ctx context.Context) {
 	defer r.noCredsLoggedMu.Unlock()
 	if !r.noCredsLogged {
 		r.noCredsLogged = true
-		logf.FromContext(ctx).Info("GitHub reporting disabled: no GitHub credentials configured")
+		scoped.Log(ctx).Info("GitHub reporting disabled: no GitHub credentials configured")
 	}
 }
 
@@ -369,7 +369,7 @@ func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1a
 	if err != nil {
 		if github.IsPermanent(err) {
 			reason := err.Error()
-			logf.FromContext(ctx).Info("skipping branch-head check-run reporting due to permanent GitHub error",
+			scoped.Log(ctx).Info("skipping branch-head check-run reporting due to permanent GitHub error",
 				"run", run.Name,
 				"repository", fmt.Sprintf("%s/%s", repoRef.Owner, repoRef.Name),
 				"branch", branch,
@@ -591,7 +591,7 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	if err != nil {
 		if github.IsPermanent(err) {
 			reason := err.Error()
-			logf.FromContext(ctx).Info("skipping branch-head check-run reporting due to permanent GitHub error",
+			scoped.Log(ctx).Info("skipping branch-head check-run reporting due to permanent GitHub error",
 				"run", run.Name,
 				"repository", fmt.Sprintf("%s/%s", repoRef.Owner, repoRef.Name),
 				"branch", branch,
@@ -745,7 +745,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		var freshSeed v1alpha1.Run
 		seedKey := types.NamespacedName{Namespace: seedRun.Namespace, Name: seedRun.Name}
 		if err := r.runClient().Get(ctx, seedKey, &freshSeed); err != nil {
-			logf.FromContext(ctx).Error(err, "failed getting fresh seed run for backfill", "seed", seedKey)
+			scoped.Log(ctx).Error(err, "failed getting fresh seed run for backfill", "seed", seedKey)
 			continue
 		}
 		seedRun = &freshSeed
@@ -766,7 +766,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		}
 
 		if err := r.reportBranchHeadTerminal(ctx, seedRun); err != nil {
-			logf.FromContext(ctx).Error(err, "failed backfilling branch-head check run",
+			scoped.Log(ctx).Error(err, "failed backfilling branch-head check run",
 				"repo", fmt.Sprintf("%s/%s", key.owner, key.repo),
 				"branch", key.branch,
 				"commit", headCommitSHA,
@@ -776,7 +776,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 
 		var postSeed v1alpha1.Run
 		if err := r.runClient().Get(ctx, seedKey, &postSeed); err != nil {
-			logf.FromContext(ctx).Error(err, "failed getting post-reporting seed run for backfill", "seed", seedKey)
+			scoped.Log(ctx).Error(err, "failed getting post-reporting seed run for backfill", "seed", seedKey)
 			continue
 		}
 		if postSeed.Status.GitHubCheckRun != nil && postSeed.Status.GitHubCheckRun.ID != 0 &&
@@ -785,7 +785,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		}
 	}
 
-	logf.FromContext(ctx).Info("backfilled branch-head check runs", "count", count)
+	scoped.Log(ctx).Info("backfilled branch-head check runs", "count", count)
 	return count, nil
 }
 
@@ -797,9 +797,9 @@ type BranchHeadBackfillRunnable struct {
 func (b *BranchHeadBackfillRunnable) Start(ctx context.Context) error {
 	count, err := b.Reconciler.BackfillBranchHeadCheckRuns(ctx)
 	if err != nil && ctx.Err() == nil {
-		logf.FromContext(ctx).Error(err, "branch-head check run backfill pass failed")
+		scoped.Log(ctx).Error(err, "branch-head check run backfill pass failed")
 	} else if err == nil {
-		logf.FromContext(ctx).Info("branch-head check run backfill pass completed", "count", count)
+		scoped.Log(ctx).Info("branch-head check run backfill pass completed", "count", count)
 	}
 	return nil
 }

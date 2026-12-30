@@ -27,10 +27,10 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // supersedeState represents how an older Run should react when superseded or
@@ -632,7 +632,7 @@ func (r *RunReconciler) evaluateRunSupersession(ctx context.Context, run *v1alph
 	}
 
 	if !alreadySuperseded {
-		logger := logf.FromContext(ctx)
+		logger := scoped.Log(ctx)
 		decision = selectSupersedeDecision(run, newerModelRuns, comparisons, func(candidate *v1alpha1.Run) *v1alpha1.Manifest {
 			manifest, err := r.getOrLoadManifest(ctx, candidate)
 			if err != nil {

@@ -28,6 +28,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/scheduler"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -38,7 +39,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 func TestResourceSlotRanking_Pure(t *testing.T) {
@@ -155,7 +155,7 @@ func TestResourceSlotRanking_Reserve(t *testing.T) {
 			reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, testCase.prManifest)
 			var logMu sync.Mutex
 			var logs []string
-			ctx := log.IntoContext(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
+			ctx := scoped.WithLog(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
 			poolScheduler := reconciler.newResourceScheduler(baseline)
 			budget, release, err := poolScheduler.reserveEvalSlots(ctx, buildEvalSetPlan(baseManifest), 4)
 			if err != nil {
@@ -293,7 +293,7 @@ func TestWarmSandboxYield_Reconcile(t *testing.T) {
 			}
 			var logMu sync.Mutex
 			var logs []string
-			ctx := log.IntoContext(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
+			ctx := scoped.WithLog(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
 			var result evalSetReconcileResult
 			kept, err := reconciler.newResourceScheduler(baseline).yieldIdleWarmSandboxes(ctx, buildEvalSetPlan(baseManifest), dispatches, &result)
 			if err != nil {
@@ -393,7 +393,7 @@ func TestResourceSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 	reconciler.Config.MaxParallelKindSandboxes = 2
 	var logMu sync.Mutex
 	var logs []string
-	ctx := log.IntoContext(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
+	ctx := scoped.WithLog(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: baseRun.Namespace, Name: baseRun.Name}}
 	prebuildResult, err := reconciler.reconcilePrebuilds(ctx, req, baseRun, manifest, nil, false, reconciler.newResourceScheduler(baseRun))
 	if err != nil {
@@ -472,7 +472,7 @@ func TestPooledResourceScheduling(t *testing.T) {
 	reconciler.SetCachedManifest(baseline.Namespace, baseline.Name, baseManifest)
 	reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, prManifest)
 	var logs []string
-	ctx := log.IntoContext(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 1}))
+	ctx := scoped.WithLog(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 1}))
 	poolScheduler := reconciler.newResourceScheduler(baseline)
 	_, releaseSandbox, errSandbox := poolScheduler.reserveEvalSlots(ctx, basePlan, 4)
 	allowedFirst, releaseFirst, errFirst := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[0], baseManifest.Evals[0], "", 0, false))

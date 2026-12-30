@@ -25,9 +25,9 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	corev1 "k8s.io/api/core/v1"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -129,7 +129,7 @@ func (r *RunReconciler) captureTaskExtraArtifacts(
 		return nil
 	}
 
-	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", taskID, "run", run.Name)
 	stepTimeout := r.taskArtifactStepTimeout()
 
 	listContext, listCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, stepTimeout)
@@ -224,7 +224,7 @@ func (r *RunReconciler) captureTaskExtraArtifactsFromSandbox(
 		return nil
 	}
 
-	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
+	logger := scoped.Log(ctx).WithValues("task", taskID, "run", run.Name)
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.taskArtifactStepTimeout())
 	sandboxClient, err := r.newTaskSandboxClient(clientContext, run, taskID, sandbox, pod)
 	clientCancel()
