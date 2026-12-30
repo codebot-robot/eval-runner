@@ -17,7 +17,6 @@ package ui
 import (
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -29,6 +28,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1133,7 +1133,7 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 
 	switch format {
 	case ".json":
-		writeDetailJSON(w, view)
+		writeDetailJSON(w, r, view)
 		return
 	case ".md":
 		markdown := RenderRepoEvalDetailMarkdown(view, evalDetailLinkForModel(repo, evalID, branch, includeBranch, selectedModel, linkNamespace))
@@ -1141,7 +1141,7 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		if _, err := io.WriteString(w, markdown); err != nil {
-			log.Printf("failed to write eval detail markdown for %s/%s/%s: %v", namespace, repo.String(), evalID, err)
+			scoped.Log(r.Context()).Error(err, "failed to write eval detail markdown", "namespace", namespace, "repo", repo.String(), "eval", evalID)
 		}
 		return
 	}

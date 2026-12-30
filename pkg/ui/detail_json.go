@@ -18,8 +18,9 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
+
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 )
 
 func detailJSONLink(repoRef RepoRef, kind, name, linkNamespace, legacyNamespace string) string {
@@ -35,7 +36,7 @@ func detailJSONLink(repoRef RepoRef, kind, name, linkNamespace, legacyNamespace 
 	return ""
 }
 
-func writeDetailJSON(w http.ResponseWriter, payload any) {
+func writeDetailJSON(w http.ResponseWriter, r *http.Request, payload any) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "failed to marshal json", "marshal detail json failed", err)
@@ -45,6 +46,6 @@ func writeDetailJSON(w http.ResponseWriter, payload any) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write(body); err != nil {
-		log.Printf("failed to write detail json: %v", err)
+		scoped.Log(r.Context()).Error(err, "failed to write detail json")
 	}
 }

@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"mime"
 	"net/http"
 	"slices"
@@ -30,6 +29,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -134,7 +134,7 @@ func (s *Server) serveRepoRunManifest(w http.ResponseWriter, r *http.Request, ra
 	if !runBelongs {
 		var comparisonList v1alpha1.ComparisonList
 		if err := s.readerFor(namespace).List(r.Context(), &comparisonList, client.InNamespace(namespace)); err != nil {
-			log.Printf("failed to list comparisons in namespace %s for run repo fallback: %v", namespace, err)
+			scoped.Log(r.Context()).Error(err, "failed to list comparisons for run repo fallback", "namespace", namespace)
 		}
 		runBelongs = runBelongsToRepo(run, ref, comparisonList.Items...)
 	}
@@ -174,7 +174,7 @@ func (s *Server) loadRunManifest(ctx context.Context, run *v1alpha1.Run, namespa
 
 	data, err := s.artifactSink.Load(ctx, manifestPath)
 	if err != nil {
-		return mapManifestLoadError(err, namespace, run.Name, manifestPath)
+		return mapManifestLoadError(ctx, err, namespace, run.Name, manifestPath)
 	}
 	if int64(len(data)) > artifacts.DefaultMaxLoadBytes {
 		return manifestLoadResult{
@@ -186,7 +186,7 @@ func (s *Server) loadRunManifest(ctx context.Context, run *v1alpha1.Run, namespa
 	return manifestLoadResult{data: data}
 }
 
-func mapManifestLoadError(err error, namespace, runName, manifestPath string) manifestLoadResult {
+func mapManifestLoadError(ctx context.Context, err error, namespace, runName, manifestPath string) manifestLoadResult {
 	var tooLargeError *artifacts.ArtifactTooLargeError
 	switch {
 	case artifacts.IsNotFound(err):
@@ -202,7 +202,7 @@ func mapManifestLoadError(err error, namespace, runName, manifestPath string) ma
 			htmlMessage: "The discovered manifest exceeds the maximum display size limit.",
 		}
 	default:
-		log.Printf("storage error loading manifest %s for %s/%s: %v", manifestPath, namespace, runName, err)
+		scoped.Log(ctx).Error(err, "storage error loading manifest", "path", manifestPath, "namespace", namespace, "run", runName)
 		return manifestLoadResult{
 			httpStatus:  http.StatusBadGateway,
 			rawMessage:  "artifact storage unavailable; see UI logs",
@@ -211,7 +211,7 @@ func mapManifestLoadError(err error, namespace, runName, manifestPath string) ma
 	}
 }
 
-func writeRawManifest(w http.ResponseWriter, namespace, runName string, data []byte) {
+func writeRawManifest(w http.ResponseWriter, r *http.Request, namespace, runName string, data []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if disposition := mime.FormatMediaType("inline", map[string]string{"filename": "manifest.json"}); disposition != "" {
@@ -220,7 +220,7 @@ func writeRawManifest(w http.ResponseWriter, namespace, runName string, data []b
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
 	if _, writeErr := w.Write(data); writeErr != nil {
-		log.Printf("error writing manifest for %s/%s: %v", namespace, runName, writeErr)
+		scoped.Log(r.Context()).Error(writeErr, "error writing manifest", "namespace", namespace, "run", runName)
 	}
 }
 
@@ -241,7 +241,7 @@ func (s *Server) renderRunManifest(w http.ResponseWriter, r *http.Request, run *
 			httpError(w, result.httpStatus, result.rawMessage, "", nil)
 			return
 		}
-		writeRawManifest(w, namespace, run.Name, result.data)
+		writeRawManifest(w, r, namespace, run.Name, result.data)
 		return
 	}
 
@@ -286,13 +286,13 @@ func (s *Server) loadParsedRunManifest(ctx context.Context, run *v1alpha1.Run, n
 	result := s.loadRunManifest(ctx, run, namespace, manifestPath)
 	if result.httpStatus != 0 {
 		if result.httpStatus != http.StatusBadGateway {
-			log.Printf("skipping manifest %s for %s/%s (%d): %s", manifestPath, namespace, run.Name, result.httpStatus, result.rawMessage)
+			scoped.Log(ctx).Info("skipping manifest", "path", manifestPath, "namespace", namespace, "run", run.Name, "status", result.httpStatus, "reason", result.rawMessage)
 		}
 		return nil, nil, false
 	}
 	manifest, err := discovery.ParseManifest(result.data)
 	if err != nil {
-		log.Printf("failed to parse manifest %s for %s/%s: %v", manifestPath, namespace, run.Name, err)
+		scoped.Log(ctx).Error(err, "failed to parse manifest", "path", manifestPath, "namespace", namespace, "run", run.Name)
 		return nil, nil, false
 	}
 	return manifest, result.data, true

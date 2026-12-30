@@ -19,13 +19,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/forge"
+	"github.com/gke-labs/eval-runner/pkg/scoped"
 	"github.com/gke-labs/eval-runner/pkg/sessionserver"
 )
 
@@ -59,7 +59,7 @@ func (s *Server) queryRunStats(ctx context.Context, filter sessionserver.RunStat
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
-			log.Printf("warning: closing run stats response body: %v", closeErr)
+			scoped.Log(ctx).Error(closeErr, "failed to close run stats response body")
 		}
 	}()
 	if resp.StatusCode != http.StatusOK {
