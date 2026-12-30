@@ -1470,3 +1470,78 @@ func TestHeadTopUp_ReactiveTrigger(t *testing.T) {
 		}
 	})
 }
+
+func TestHeadTopUp_RegressionConfirmation(t *testing.T) {
+	tOld := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	tNew := tOld.Add(time.Hour)
+	repo := "gke-labs/eval-runner"
+
+	evalStatus := func(id string, samples, successes int, expectedFail bool) v1alpha1.EvalStatus {
+		return v1alpha1.EvalStatus{ID: id, Phase: v1alpha1.EvalPhaseCompleted, Samples: samples, Successes: successes, ExpectedFail: expectedFail}
+	}
+	makeRun := func(name, commit string, commitTime time.Time, end int, evals ...v1alpha1.EvalStatus) *v1alpha1.Run {
+		return makeBaseRun(name, repo, "main", commit, commitTime, "", v1alpha1.RunPhaseCompleted, evals, &v1alpha1.SampleRange{Start: 1, End: end})
+	}
+	runPass := func(t *testing.T, mutateCfg func(*ClusterConfig), runs ...client.Object) []*v1alpha1.Run {
+		t.Helper()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = time.Hour
+		if mutateCfg != nil {
+			mutateCfg(&cfg)
+		}
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:    fake.NewClientBuilder().WithScheme(setupScheme(t)).WithObjects(runs...).Build(),
+			Namespace: "eval-runner",
+			Logger:    logr.Discard(),
+			Config:    cfg,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("RunTopUpPass: %v", err)
+		}
+		return created
+	}
+
+	t.Run("prioritizes suspected head regression while skipping decided and expectedFail", func(t *testing.T) {
+		runOld := makeRun("base-aaaaaaa", "aaaaaaa", tOld, 8,
+			evalStatus("suspected", 8, 8, false), evalStatus("decided", 8, 8, false),
+			evalStatus("exp-fail", 8, 8, false), evalStatus("noisy", 8, 4, false))
+		runNew := makeRun("base-bbbbbbb", "bbbbbbb", tNew, 8,
+			evalStatus("suspected", 8, 5, false), evalStatus("decided", 8, 0, false),
+			evalStatus("exp-fail", 8, 5, true), evalStatus("noisy", 8, 4, false))
+
+		created := runPass(t, nil, runOld, runNew)
+		if len(created) != 1 || created[0].Spec.Repo.Commit != "bbbbbbb" || !slices.Equal(created[0].Spec.Evals, []string{"suspected"}) {
+			t.Fatalf("expected single head confirmation run for suspected eval, got %+v", created)
+		}
+	})
+
+	t.Run("clamps batch size and stops at confirmation cap", func(t *testing.T) {
+		cap12 := func(cfg *ClusterConfig) { cfg.HeadMaxSamplesPerEval, cfg.DefaultBatchSize = 12, 8 }
+		created := runPass(t, cap12,
+			makeRun("base-aaaaaaa", "aaaaaaa", tOld, 8, evalStatus("suspected", 8, 8, false)),
+			makeRun("base-bbbbbbb", "bbbbbbb", tNew, 8, evalStatus("suspected", 8, 5, false)),
+		)
+		if len(created) != 1 || created[0].Spec.SampleRange.Start != 9 || created[0].Spec.SampleRange.End != 12 {
+			t.Fatalf("expected clamped 9..12 confirmation batch, got %+v", created)
+		}
+		if created := runPass(t, cap12,
+			makeRun("base-aaaaaaa", "aaaaaaa", tOld, 12, evalStatus("suspected", 12, 12, false)),
+			makeRun("base-bbbbbbb", "bbbbbbb", tNew, 12, evalStatus("suspected", 12, 9, false)),
+		); len(created) != 0 {
+			t.Fatalf("expected 0 runs once confirmation cap reached, got %d", len(created))
+		}
+	})
+
+	t.Run("stops at branch USD budget", func(t *testing.T) {
+		budget, cost := 6.0, 4.0
+		withBudget := func(cfg *ClusterConfig) { cfg.DefaultBudgetUSD = &budget }
+		runOld := makeRun("base-aaaaaaa", "aaaaaaa", tOld, 8, evalStatus("suspected", 8, 8, false))
+		runNew := makeRun("base-bbbbbbb", "bbbbbbb", tNew, 8, evalStatus("suspected", 8, 5, false))
+		runNew.Status.CostUSD = &cost
+
+		if created := runPass(t, withBudget, runOld, runNew); len(created) != 0 {
+			t.Fatalf("expected 0 runs when projected confirmation exceeds $6 budget, got %+v", created)
+		}
+	})
+}
