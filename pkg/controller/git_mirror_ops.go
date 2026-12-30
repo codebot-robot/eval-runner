@@ -131,6 +131,32 @@ func (mirror *GitMirror) ListTree(ctx context.Context, repositoryURL, commit str
 	return []byte(stdout), nil
 }
 
+// DiffChangedFiles returns repository-relative file paths changed between baseCommit and headCommit.
+func (mirror *GitMirror) DiffChangedFiles(ctx context.Context, repositoryURL, baseCommit, headCommit string) ([]string, error) {
+	trimmedBase := strings.TrimSpace(baseCommit)
+	if err := validateGitMirrorCommit(trimmedBase); err != nil {
+		return nil, err
+	}
+	target, cached, unlock, err := mirror.prepareMirrorCall(ctx, repositoryURL, headCommit, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	stdout, err := mirror.runGit(ctx, cached, "diff "+trimmedBase+".."+target.commit+" in "+target.key,
+		"--git-dir="+target.directory, "diff", "--no-renames", "--name-only", "-z", trimmedBase, target.commit, "--")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for file := range strings.SplitSeq(stdout, "\x00") {
+		if file != "" {
+			files = append(files, file)
+		}
+	}
+	return files, nil
+}
+
 // Archive streams a git archive tarball for commit (optionally scoped to archivePaths) to writer.
 func (mirror *GitMirror) Archive(ctx context.Context, repositoryURL, commit string, archivePaths []string, writer io.Writer) error {
 	if writer == nil {

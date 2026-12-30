@@ -15,6 +15,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -26,12 +27,15 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/affinity"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
+	"github.com/gke-labs/eval-runner/pkg/scheduler"
+	"github.com/gke-labs/eval-runner/pkg/stats"
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,6 +53,7 @@ type HeadTopUpRunnerOptions struct {
 	Logger          logr.Logger
 	Config          ClusterConfig
 	ArtifactSink    artifacts.Store
+	ChangedFiles    func(ctx context.Context, repositoryURL, baseCommit, headCommit string) ([]string, error)
 	InitialDelay    time.Duration
 	TriggerDebounce time.Duration
 }
@@ -60,6 +65,7 @@ type HeadTopUpRunner struct {
 	namespace       string
 	logger          logr.Logger
 	artifactSink    artifacts.Store
+	changedFiles    func(ctx context.Context, repositoryURL, baseCommit, headCommit string) ([]string, error)
 	mu              sync.RWMutex
 	cfg             ClusterConfig
 	rearmCh         chan struct{}
@@ -79,6 +85,7 @@ func NewHeadTopUpRunner(opts HeadTopUpRunnerOptions) *HeadTopUpRunner {
 		namespace:       opts.Namespace,
 		logger:          opts.Logger,
 		artifactSink:    opts.ArtifactSink,
+		changedFiles:    opts.ChangedFiles,
 		cfg:             opts.Config,
 		rearmCh:         make(chan struct{}, 1),
 		triggerCh:       make(chan struct{}, 1),
@@ -293,16 +300,9 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 			continue
 		}
 
-		// Stop Condition A: pooled overall CI half-width at 95% is already <= headTargetCIHalfWidth.
 		targetCIHalfWidth := cfg.HeadTargetCIHalfWidth
 		if targetCIHalfWidth <= 0 {
 			targetCIHalfWidth = DefaultHeadTargetCIHalfWidth
-		}
-		hw := pool.OverallCIHalfWidth()
-		if hw <= targetCIHalfWidth {
-			r.logger.V(1).Info("skipping head top-up: target CI half-width reached",
-				"commit", headCommit, "branch", target.branch, "ciHalfWidth", hw, "target", targetCIHalfWidth)
-			continue
 		}
 
 		// Stop Condition C (fast path): USD budget already reached.
@@ -337,24 +337,27 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 			cohort = "default"
 		}
 
-		// Stop Condition B: exclude evals at or above headMaxSamplesPerEval; stop only
-		// when every eligible eval at this commit has reached the cap.
-		selectedTasks, evalSubset, allCapped := r.resolveTopUpSelection(ctx, topUpSelectionInput{
-			cfg:         cfg,
-			target:      target,
-			model:       model,
-			round:       nextIndex,
-			nextRunName: nextRunName,
-			headCommit:  headCommit,
-			allRuns:     allRuns,
-			matchedRuns: matchedRuns,
-			commitRuns:  sortedCommitRuns,
-			seedRun:     seedRun,
-			cappedEvals: cappedEvalsForPool(pool, cfg.HeadMaxSamplesPerEval),
+		// Select positive-ROI evals via pkg/scheduler when a manifest is available,
+		// or fall back to sample-cap / target-CI / EvalSubset heuristics otherwise.
+		selectedTasks, evalSubset, skipReason := r.resolveTopUpSelection(ctx, topUpSelectionInput{
+			cfg:               cfg,
+			target:            target,
+			model:             model,
+			round:             nextIndex,
+			batchSize:         batchSize,
+			targetCIHalfWidth: targetCIHalfWidth,
+			nextRunName:       nextRunName,
+			headCommit:        headCommit,
+			pool:              pool,
+			allRuns:           allRuns,
+			matchedRuns:       matchedRuns,
+			commitRuns:        sortedCommitRuns,
+			seedRun:           seedRun,
+			cappedEvals:       cappedEvalsForPool(pool, cfg.HeadMaxSamplesPerEval),
 		})
-		if allCapped {
-			r.logger.V(1).Info("skipping head top-up: all eligible evals reached sample cap",
-				"commit", headCommit, "branch", target.branch, "cap", cfg.HeadMaxSamplesPerEval)
+		if skipReason != "" {
+			r.logger.V(1).Info("skipping head top-up: "+skipReason,
+				"commit", headCommit, "branch", target.branch, "targetCIHalfWidth", targetCIHalfWidth, "cap", cfg.HeadMaxSamplesPerEval)
 			continue
 		}
 
@@ -443,22 +446,54 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 }
 
 // defaultAutoTopUpMinSuiteSize is the minimum discovered suite size before HeadTopUpRunner
-// automatically focuses top-up Runs onto high-signal stratified subsets when no explicit
-// evalSubset or headTopUpMaxEvals is configured.
+// automatically focuses top-up Runs onto high-signal stratified subsets when no manifest,
+// explicit evalSubset, or headTopUpMaxEvals is available.
 const defaultAutoTopUpMinSuiteSize = 12
 
+const (
+	defaultTopUpPerSampleSeconds  = 4.0
+	defaultUnmeasuredSetupSeconds = 60.0
+	priorCommitDecay              = 0.8
+	maxEffectivePriorSamples      = 48.0
+)
+
 type topUpSelectionInput struct {
-	cfg         ClusterConfig
-	target      repoBranchTarget
-	model       string
-	round       int
-	nextRunName string
-	headCommit  string
-	allRuns     []*v1alpha1.Run
-	matchedRuns []*v1alpha1.Run
-	commitRuns  []*v1alpha1.Run
-	seedRun     *v1alpha1.Run
-	cappedEvals map[string]bool
+	cfg               ClusterConfig
+	target            repoBranchTarget
+	model             string
+	round             int
+	batchSize         int
+	targetCIHalfWidth float64
+	nextRunName       string
+	headCommit        string
+	pool              *pooling.CommitObservationPool
+	allRuns           []*v1alpha1.Run
+	matchedRuns       []*v1alpha1.Run
+	commitRuns        []*v1alpha1.Run
+	seedRun           *v1alpha1.Run
+	cappedEvals       map[string]bool
+}
+
+type evalPrior struct {
+	samples   float64
+	successes float64
+}
+
+type voiCandidate struct {
+	eval          v1alpha1.ManifestEval
+	headSamples   int
+	headSuccesses int
+	prior         evalPrior
+	executionCost float64
+	setupCost     float64
+	setupMeasured bool
+	resetCost     float64
+}
+
+type priorCommitPool struct {
+	sha        string
+	commitTime time.Time
+	pool       *pooling.CommitObservationPool
 }
 
 func cappedEvalsForPool(pool *pooling.CommitObservationPool, maxSamplesPerEval int) map[string]bool {
@@ -490,45 +525,56 @@ func filterManifestEvals(manifest *v1alpha1.Manifest, allowed []string, capped m
 	}
 }
 
-func collectUncappedEvalIDs(manifest *v1alpha1.Manifest, commitRuns []*v1alpha1.Run, capped map[string]bool) []string {
+func collectUncappedEvalIDs(commitRuns []*v1alpha1.Run, capped map[string]bool) []string {
 	seen := make(map[string]bool)
 	var ids []string
-	add := func(id string) {
-		if id != "" && !seen[id] && !capped[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	if manifest != nil {
-		for _, eval := range manifest.Evals {
-			add(eval.ID)
-		}
-		for _, evalSet := range manifest.EvalSets {
-			for _, eval := range evalSet.Evals {
-				add(eval.ID)
-			}
-		}
-		return ids
-	}
 	for _, run := range commitRuns {
 		for _, eval := range run.Status.Evals {
-			add(eval.ID)
+			if eval.ID != "" && !seen[eval.ID] && !capped[eval.ID] {
+				seen[eval.ID] = true
+				ids = append(ids, eval.ID)
+			}
 		}
 	}
 	sort.Strings(ids)
 	return ids
 }
 
-func (r *HeadTopUpRunner) resolveTopUpSelection(ctx context.Context, input topUpSelectionInput) ([]string, *v1alpha1.EvalSubsetSpec, bool) {
+func configuredTopUpMaxEvals(input topUpSelectionInput) int {
+	if input.target.repoConfig != nil && input.target.repoConfig.EvalSubset != nil &&
+		input.target.repoConfig.EvalSubset.MaxEvals != nil && *input.target.repoConfig.EvalSubset.MaxEvals > 0 {
+		return *input.target.repoConfig.EvalSubset.MaxEvals
+	}
+	if input.cfg.HeadTopUpMaxEvals > 0 {
+		return input.cfg.HeadTopUpMaxEvals
+	}
+	if input.seedRun != nil && input.seedRun.Spec.EvalSubset != nil &&
+		input.seedRun.Spec.EvalSubset.MaxEvals != nil && *input.seedRun.Spec.EvalSubset.MaxEvals > 0 {
+		return *input.seedRun.Spec.EvalSubset.MaxEvals
+	}
+	return 0
+}
+
+func (r *HeadTopUpRunner) resolveTopUpSelection(ctx context.Context, input topUpSelectionInput) ([]string, *v1alpha1.EvalSubsetSpec, string) {
+	if manifest := r.loadManifestForRuns(ctx, input.commitRuns); manifest != nil {
+		if len(input.seedRun.Spec.Evals) > 0 {
+			filterManifestEvals(manifest, input.seedRun.Spec.Evals, nil)
+		}
+		selected, skipReason := r.selectEvalsByVOI(ctx, input, manifest, configuredTopUpMaxEvals(input))
+		return selected, nil, skipReason
+	}
+
+	// Fallback Stop Condition A when no manifest is available: overall pooled CI half-width reached.
+	if input.pool != nil && input.pool.OverallCIHalfWidth() <= input.targetCIHalfWidth {
+		return nil, nil, "target CI half-width reached"
+	}
+
 	if len(input.seedRun.Spec.Evals) > 0 {
 		eligible := slices.DeleteFunc(slices.Clone(input.seedRun.Spec.Evals), func(id string) bool { return input.cappedEvals[id] })
 		if len(eligible) == 0 {
-			return nil, nil, true
+			return nil, nil, "all eligible evals reached sample cap"
 		}
-		if input.cfg.HeadTopUpTimeBudget > 0 {
-			return r.selectEvalsForTimeBudget(ctx, input, nil, eligible), nil, false
-		}
-		return eligible, nil, false
+		return eligible, nil, ""
 	}
 
 	var evalSubset *v1alpha1.EvalSubsetSpec
@@ -540,13 +586,10 @@ func (r *HeadTopUpRunner) resolveTopUpSelection(ctx context.Context, input topUp
 		return cachedHistory
 	}
 
-	useTimeBudget := false
 	switch {
 	case input.target.repoConfig != nil && input.target.repoConfig.EvalSubset != nil &&
 		input.target.repoConfig.EvalSubset.MaxEvals != nil && *input.target.repoConfig.EvalSubset.MaxEvals > 0:
 		evalSubset = input.target.repoConfig.EvalSubset.DeepCopy()
-	case input.cfg.HeadTopUpTimeBudget > 0:
-		useTimeBudget = true
 	case input.cfg.HeadTopUpMaxEvals > 0:
 		if history := loadHistory(); history != nil && history.RunCount > 0 {
 			maxEvals := input.cfg.HeadTopUpMaxEvals
@@ -559,44 +602,31 @@ func (r *HeadTopUpRunner) resolveTopUpSelection(ctx context.Context, input topUp
 	}
 
 	if len(input.cappedEvals) > 0 {
-		return r.selectUncappedEvals(ctx, input, evalSubset, useTimeBudget, loadHistory)
+		return r.selectUncappedEvals(input, evalSubset, loadHistory)
 	}
-	if useTimeBudget {
-		return r.selectEvalsForTimeBudget(ctx, input, nil, nil), nil, false
-	}
-	return nil, evalSubset, false
+	return nil, evalSubset, ""
 }
 
 func (r *HeadTopUpRunner) selectUncappedEvals(
-	ctx context.Context,
 	input topUpSelectionInput,
 	evalSubset *v1alpha1.EvalSubsetSpec,
-	useTimeBudget bool,
 	loadHistory func() *pooling.HistoryEstimate,
-) ([]string, *v1alpha1.EvalSubsetSpec, bool) {
-	manifest := r.loadManifestForRuns(ctx, input.commitRuns)
-	filterManifestEvals(manifest, nil, input.cappedEvals)
-	uncapped := collectUncappedEvalIDs(manifest, input.commitRuns, input.cappedEvals)
+) ([]string, *v1alpha1.EvalSubsetSpec, string) {
+	uncapped := collectUncappedEvalIDs(input.commitRuns, input.cappedEvals)
 	if len(uncapped) == 0 {
-		return nil, nil, true
-	}
-	if useTimeBudget {
-		return r.selectEvalsForTimeBudget(ctx, input, manifest, uncapped), nil, false
+		return nil, nil, "all eligible evals reached sample cap"
 	}
 	if evalSubset != nil && evalSubset.MaxEvals != nil && *evalSubset.MaxEvals > 0 && *evalSubset.MaxEvals < len(uncapped) {
-		subsetManifest := manifest
-		if subsetManifest == nil {
-			subsetManifest = &v1alpha1.Manifest{Evals: make([]v1alpha1.ManifestEval, len(uncapped))}
-			for i, id := range uncapped {
-				subsetManifest.Evals[i] = v1alpha1.ManifestEval{ID: id}
-			}
+		subsetManifest := &v1alpha1.Manifest{Evals: make([]v1alpha1.ManifestEval, len(uncapped))}
+		for i, id := range uncapped {
+			subsetManifest.Evals[i] = v1alpha1.ManifestEval{ID: id}
 		}
 		options := stratifiedSelectionOptionsFromSpec(evalSubset, r.namespace, input.nextRunName, input.headCommit)
 		if selection := pooling.SelectStratifiedEvals(subsetManifest, loadHistory(), options); len(selection.Evals) > 0 {
-			return selection.Evals, nil, false
+			return selection.Evals, nil, ""
 		}
 	}
-	return uncapped, nil, false
+	return uncapped, nil, ""
 }
 
 func estimateTopUpHistory(allRuns []*v1alpha1.Run, target repoBranchTarget, seedRun *v1alpha1.Run, model string) *pooling.HistoryEstimate {
@@ -660,34 +690,293 @@ func focusedEvalSubsetFromHistory(history *pooling.HistoryEstimate) *v1alpha1.Ev
 	return &v1alpha1.EvalSubsetSpec{MaxEvals: &maxEvals}
 }
 
-func (r *HeadTopUpRunner) selectEvalsForTimeBudget(ctx context.Context, input topUpSelectionInput, manifest *v1alpha1.Manifest, fallbackEvals []string) []string {
-	if input.cfg.HeadTopUpTimeBudget <= 0 && input.cfg.HeadTopUpMaxEvals <= 0 {
-		return fallbackEvals
+func (r *HeadTopUpRunner) selectEvalsByVOI(ctx context.Context, input topUpSelectionInput, manifest *v1alpha1.Manifest, maxEvals int) ([]string, string) {
+	if manifest == nil || len(manifest.Evals) == 0 {
+		return nil, "no positive-ROI evals remaining"
 	}
-	if manifest == nil {
-		manifest = r.loadManifestForRuns(ctx, input.commitRuns)
-		if manifest == nil {
-			return fallbackEvals
+
+	candidates := r.buildVOICandidates(ctx, input, manifest)
+	candidateByID := make(map[string]voiCandidate, len(candidates))
+	for _, candidate := range candidates {
+		candidateByID[candidate.eval.ID] = candidate
+	}
+
+	openedEvalSets := make(map[string]bool)
+	timeBudget := input.cfg.HeadTopUpTimeBudget.Seconds()
+	elapsed, budgetBlocked := 0.0, false
+	var selected []string
+
+	for len(candidates) > 0 && (maxEvals <= 0 || len(selected) < maxEvals) {
+		actions := make([]scheduler.Action, 0, len(candidates))
+		for _, candidate := range candidates {
+			actions = append(actions, candidate.toAction(input, openedEvalSets[candidate.eval.EvalSet]))
 		}
-		filterManifestEvals(manifest, fallbackEvals, input.cappedEvals)
+		ranked := scheduler.Rank(actions).Ranked
+		if len(ranked) == 0 {
+			break
+		}
+
+		var picked *scheduler.ScoredAction
+		var pickedBudgetCost float64
+		for i := range ranked {
+			candidate := candidateByID[ranked[i].Action.ID]
+			budgetCost := ranked[i].MarginalCost
+			if !ranked[i].Action.WarmSandbox && !candidate.setupMeasured {
+				budgetCost = ranked[i].Action.ExecutionCost
+			}
+			if timeBudget <= 0 || elapsed+budgetCost <= timeBudget {
+				picked, pickedBudgetCost = &ranked[i], budgetCost
+				break
+			}
+		}
+		if picked == nil {
+			budgetBlocked = true
+			break
+		}
+
+		selected = append(selected, picked.Action.ID)
+		elapsed += pickedBudgetCost
+		if evalSet := candidateByID[picked.Action.ID].eval.EvalSet; evalSet != "" {
+			openedEvalSets[evalSet] = true
+		}
+		candidates = slices.DeleteFunc(candidates, func(candidate voiCandidate) bool { return candidate.eval.ID == picked.Action.ID })
 	}
-	var repository forge.RepoRef
-	if input.target.repoConfig != nil {
-		repository = input.target.repoConfig.Ref
+
+	if len(selected) == 0 {
+		if budgetBlocked {
+			return nil, "positive-ROI evals exceed headTopUpTimeBudget"
+		}
+		return nil, "no positive-ROI evals remaining"
 	}
-	history := pooling.EstimateHistory(input.matchedRuns, pooling.HistoryEstimateOptions{
-		Repository: repository,
-		Branch:     input.target.branch,
-		Model:      input.model,
+	return selected, ""
+}
+
+func (c voiCandidate) toAction(input topUpSelectionInput, warm bool) scheduler.Action {
+	var observedRate *float64
+	if totalSamples := float64(c.headSamples) + c.prior.samples; totalSamples > 0 {
+		rate := min(max((float64(c.headSuccesses)+c.prior.successes)/totalSamples, 0), 1)
+		observedRate = &rate
+	}
+	executionCost := c.executionCost
+	if warm && c.eval.EvalSet != "" {
+		executionCost += c.resetCost
+	}
+	return scheduler.Action{
+		ID:                c.eval.ID,
+		Kind:              scheduler.ActionEval,
+		Origin:            scheduler.OriginBranchTopUp,
+		ExistingSamples:   c.headSamples,
+		PriorSamples:      c.prior.samples,
+		AdditionalSamples: input.batchSize,
+		SampleCap:         input.cfg.HeadMaxSamplesPerEval,
+		ObservedRate:      observedRate,
+		TargetCIHalfWidth: input.targetCIHalfWidth,
+		ExecutionCost:     executionCost,
+		SetupCost:         c.setupCost,
+		WarmSandbox:       warm && c.eval.EvalSet != "",
+	}
+}
+
+func (r *HeadTopUpRunner) buildVOICandidates(ctx context.Context, input topUpSelectionInput, manifest *v1alpha1.Manifest) []voiCandidate {
+	evalSetByName := make(map[string]v1alpha1.ManifestEvalSet, len(manifest.EvalSets))
+	for _, evalSet := range manifest.EvalSets {
+		evalSetByName[evalSet.Name] = evalSet
+	}
+
+	history := estimateTopUpHistory(input.allRuns, input.target, input.seedRun, input.model)
+	evalSetEstimateByName := make(map[string]pooling.EvalSetEstimate)
+	if history != nil {
+		for _, estimate := range history.EvalSets {
+			evalSetEstimateByName[estimate.Name] = estimate
+		}
+	}
+	fallbackPerSampleSeconds := suiteFallbackPerSampleSeconds(history)
+	priors := r.priorObservationsByEval(ctx, input, manifest.Evals)
+
+	candidates := make([]voiCandidate, 0, len(manifest.Evals))
+	for _, eval := range manifest.Evals {
+		var headSamples, headSuccesses int
+		if input.pool != nil {
+			headSamples = input.pool.SamplesPerEval[eval.ID]
+			for _, counts := range input.pool.EvalCounts[eval.ID] {
+				headSuccesses += counts.Successes
+			}
+		}
+		prior := priors[eval.ID]
+		if priorDivergesFromHead(headSamples, headSuccesses, prior) {
+			prior = evalPrior{}
+		}
+		additionalSamples := max(input.batchSize, 1)
+		if input.cfg.HeadMaxSamplesPerEval > 0 {
+			additionalSamples = min(additionalSamples, max(input.cfg.HeadMaxSamplesPerEval-headSamples, 1))
+		}
+		executionCost, setupCost, setupMeasured, resetCost := candidateCosts(
+			eval, history.Eval(eval.ID), evalSetByName, evalSetEstimateByName, fallbackPerSampleSeconds, additionalSamples,
+		)
+		candidates = append(candidates, voiCandidate{
+			eval:          eval,
+			headSamples:   headSamples,
+			headSuccesses: headSuccesses,
+			prior:         prior,
+			executionCost: executionCost,
+			setupCost:     setupCost,
+			setupMeasured: setupMeasured,
+			resetCost:     resetCost,
+		})
+	}
+	return candidates
+}
+
+func suiteFallbackPerSampleSeconds(history *pooling.HistoryEstimate) float64 {
+	if history != nil {
+		var sampleDurations []float64
+		for _, estimate := range history.Evals {
+			if estimate.ExpectedSampleDurationSeconds > 0 && !math.IsInf(estimate.ExpectedSampleDurationSeconds, 0) {
+				sampleDurations = append(sampleDurations, estimate.ExpectedSampleDurationSeconds)
+			}
+		}
+		if len(sampleDurations) > 0 {
+			return stats.Median(sampleDurations)
+		}
+	}
+	return defaultTopUpPerSampleSeconds
+}
+
+func candidateCosts(
+	eval v1alpha1.ManifestEval,
+	evalEstimate pooling.EvalEstimate,
+	evalSetByName map[string]v1alpha1.ManifestEvalSet,
+	evalSetEstimateByName map[string]pooling.EvalSetEstimate,
+	fallbackPerSampleSeconds float64,
+	additionalSamples int,
+) (executionCost, setupCost float64, setupMeasured bool, resetCost float64) {
+	perSampleSeconds := evalEstimate.ExpectedSampleDurationSeconds
+	if !(perSampleSeconds > 0) || math.IsInf(perSampleSeconds, 0) {
+		perSampleSeconds = evalEstimate.ExpectedDurationSeconds
+	}
+	if !(perSampleSeconds > 0) || math.IsInf(perSampleSeconds, 0) {
+		perSampleSeconds = fallbackPerSampleSeconds
+	}
+	executionCost = perSampleSeconds * float64(max(additionalSamples, 1))
+	if eval.EvalSet == "" {
+		return executionCost, 0, false, 0
+	}
+	evalSetEstimate := evalSetEstimateByName[eval.EvalSet]
+	resetCost = evalSetEstimate.ExpectedResetDurationSeconds
+	if measured := evalSetEstimate.ExpectedSetupDurationSeconds + evalSetEstimate.ExpectedTeardownDurationSeconds; measured > 0 {
+		return executionCost, measured, true, resetCost
+	}
+	if evalSet, ok := evalSetByName[eval.EvalSet]; ok && len(evalSet.SetupCommand) > 0 {
+		return executionCost, defaultUnmeasuredSetupSeconds, false, resetCost
+	}
+	return executionCost, 0, false, resetCost
+}
+
+func priorDivergesFromHead(headSamples, headSuccesses int, prior evalPrior) bool {
+	if headSamples <= 0 || prior.samples <= 0 {
+		return false
+	}
+	headEstimate := stats.Proportion(headSuccesses, headSamples, stats.DefaultConfidence)
+	priorEstimate := stats.ProportionRate(prior.successes/prior.samples, max(int(math.Round(prior.samples)), 1), stats.DefaultConfidence)
+	delta := stats.DifferenceUnpaired(headEstimate, priorEstimate, stats.DefaultConfidence)
+	return delta.CI.Lower > 0 || delta.CI.Upper < 0
+}
+
+func recentPriorCommits(matchedRuns []*v1alpha1.Run, headCommit string) []priorCommitPool {
+	runsBySHA := make(map[string][]*v1alpha1.Run)
+	for _, run := range matchedRuns {
+		if run == nil || (run.Status.Phase != v1alpha1.RunPhaseCompleted && run.Status.Phase != v1alpha1.RunPhaseFailed) ||
+			strings.EqualFold(strings.TrimSpace(run.Annotations[discovery.AnnotationModelCacheMode]), "replay") {
+			continue
+		}
+		if sha := pooling.RunCommitSHA(run); sha != "" && sha != headCommit {
+			runsBySHA[sha] = append(runsBySHA[sha], run)
+		}
+	}
+	commits := make([]priorCommitPool, 0, len(runsBySHA))
+	for sha, runs := range runsBySHA {
+		var latest time.Time
+		for _, run := range runs {
+			if commitTime, _ := pooling.RunCommitTime(run); commitTime.After(latest) {
+				latest = commitTime
+			}
+		}
+		commits = append(commits, priorCommitPool{sha: sha, commitTime: latest, pool: pooling.PoolCommitRuns(runs, sha)})
+	}
+	slices.SortFunc(commits, func(a, b priorCommitPool) int {
+		return cmp.Or(b.commitTime.Compare(a.commitTime), strings.Compare(b.sha, a.sha))
 	})
-	if selected := pooling.SelectEvals(manifest, history, pooling.EvalSelectionOptions{
-		TimeBudget: input.cfg.HeadTopUpTimeBudget,
-		MaxEvals:   input.cfg.HeadTopUpMaxEvals,
-		Round:      input.round,
-	}).Evals; len(selected) > 0 {
-		return selected
+	if len(commits) > pooling.DefaultHistoryMaxRuns {
+		commits = commits[:pooling.DefaultHistoryMaxRuns]
 	}
-	return fallbackEvals
+	return commits
+}
+
+func (r *HeadTopUpRunner) priorObservationsByEval(ctx context.Context, input topUpSelectionInput, evals []v1alpha1.ManifestEval) map[string]evalPrior {
+	if r.changedFiles == nil || input.seedRun == nil || input.seedRun.Spec.Repo.URL == "" {
+		return nil
+	}
+	commits := recentPriorCommits(input.matchedRuns, input.headCommit)
+	if len(commits) == 0 {
+		return nil
+	}
+
+	type diffEntry struct {
+		files []string
+		ok    bool
+	}
+	diffCache := make(map[string]diffEntry, len(commits))
+	getDiff := func(baseCommit string) ([]string, bool) {
+		if cached, seen := diffCache[baseCommit]; seen {
+			return cached.files, cached.ok
+		}
+		diffCtx, cancel := context.WithTimeout(ctx, DefaultArtifactSinkTimeout)
+		files, err := r.changedFiles(diffCtx, input.seedRun.Spec.Repo.URL, baseCommit, input.headCommit)
+		cancel()
+		if err != nil {
+			r.logger.V(1).Info("failed to diff changed files for head top-up priors",
+				"baseCommit", baseCommit, "headCommit", input.headCommit, "error", err)
+			diffCache[baseCommit] = diffEntry{}
+			return nil, false
+		}
+		diffCache[baseCommit] = diffEntry{files: files, ok: true}
+		return files, true
+	}
+
+	priorCap := maxEffectivePriorSamples
+	if input.cfg.HeadMaxSamplesPerEval > 0 {
+		priorCap = min(priorCap, float64(input.cfg.HeadMaxSamplesPerEval))
+	}
+	priors := make(map[string]evalPrior, len(evals))
+	for _, eval := range evals {
+		var prior evalPrior
+		for step, commit := range commits {
+			samples := commit.pool.SamplesPerEval[eval.ID]
+			if samples <= 0 {
+				continue
+			}
+			files, ok := getDiff(commit.sha)
+			if !ok || (len(files) > 0 && affinity.DetermineAffinity(eval.Paths, eval.Spec, files, false, false) != v1alpha1.ComparisonEvalAffinityUnmatched) {
+				break
+			}
+			successes := 0
+			for _, counts := range commit.pool.EvalCounts[eval.ID] {
+				successes += counts.Successes
+			}
+			weight := math.Pow(priorCommitDecay, float64(step+1))
+			prior.samples += float64(samples) * weight
+			prior.successes += float64(successes) * weight
+		}
+		if prior.samples > priorCap && priorCap > 0 {
+			scale := priorCap / prior.samples
+			prior.samples = priorCap
+			prior.successes *= scale
+		}
+		if prior.samples > 0 {
+			priors[eval.ID] = prior
+		}
+	}
+	return priors
 }
 
 func (r *HeadTopUpRunner) loadManifestForRuns(ctx context.Context, runs []*v1alpha1.Run) *v1alpha1.Manifest {

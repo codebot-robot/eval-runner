@@ -738,12 +738,17 @@ func main() {
 		setupLog.Error(err, "failed initial reconcile of sandbox egress network policies; continuing")
 	}
 
+	var topUpChangedFiles func(ctx context.Context, repositoryURL, baseCommit, headCommit string) ([]string, error)
+	if gitMirror != nil {
+		topUpChangedFiles = gitMirror.DiffChangedFiles
+	}
 	topUpRunner := controller.NewHeadTopUpRunner(controller.HeadTopUpRunnerOptions{
 		Client:       runClient,
 		Namespace:    evalRunnerNamespace,
 		Logger:       setupLog.WithName("head-topup"),
 		Config:       clusterConfig,
 		ArtifactSink: sink,
+		ChangedFiles: topUpChangedFiles,
 	})
 	reconciler.OnBaselineRunTerminal = topUpRunner.Trigger
 
